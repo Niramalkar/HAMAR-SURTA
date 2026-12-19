@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="hi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/x-icon" href="./favicon.ico" />
+    <title>हमर सुरता (HAMAR SURTA) — छत्तीसगढ़ी संस्कृति व यादें</title>
+    <meta
+      name="description"
+      content="छत्तीसगढ़ी लोकगीत, श्लोक, फ़ोटो गैलरी और सुरक्षित पारिवारिक यादों को एडमिटर सुरक्षा के साथ संजोने वाला हमर सुरता प्लेटफॉर्म।"
+    />
+    <meta
+      name="keywords"
+      content="हमर सुरता, HAMAR SURTA, छत्तीसगढ़, छत्तीसगढ़ी संस्कृति, लोकगीत, श्लोक, सुआ, ददरिया, बस्तर"
+    />
+    <meta name="robots" content="index, follow" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="hi_IN" />
+    <meta property="og:site_name" content="हमर सुरता (HAMAR SURTA)" />
+    <meta property="og:title" content="हमर सुरता (HAMAR SURTA) — छत्तीसगढ़ी संस्कृति व यादें" />
+    <meta
+      property="og:description"
+      content="छत्तीसगढ़ी लोकगीत, श्लोक, फ़ोटो गैलरी और सुरक्षित पारिवारिक यादों को एडमिटर सुरक्षा के साथ संजोने वाला हमर सुरता प्लेटफॉर्म।"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="हमर सुरता (HAMAR SURTA) — छत्तीसगढ़ी संस्कृति व यादें" />
+    <meta
+      name="twitter:description"
+      content="छत्तीसगढ़ी लोकगीत, श्लोक, फ़ोटो गैलरी और सुरक्षित पारिवारिक यादों को एडमिटर सुरक्षा के साथ संजोने वाला हमर सुरता प्लेटफॉर्म।"
+    />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "हमर सुरता (HAMAR SURTA)",
+        "alternateName": "Hamar Surta",
+        "inLanguage": "hi",
+        "applicationCategory": "SocialNetworkingApplication",
+        "operatingSystem": "All",
+        "description": "छत्तीसगढ़ी लोकगीत, श्लोक, फ़ोटो गैलरी और सुरक्षित पारिवारिक यादों को एडमिटर सुरक्षा के साथ संजोने वाला प्लेटफॉर्म।",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "INR"
+        }
+      }
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/main.tsx"></script>
+    <!-- RAW_STATIC_FALLBACK_START -->
+    <script>
+      (function () {
+        var timer = setTimeout(function () {
+          if (window.__HAMAR_SURTA_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (root && root.children.length > 0) return;
+          fetch('./docs/index.html', { cache: 'no-store' })
+            .then(function (resp) {
+              if (resp.ok) {
+                var target = './docs/' + (window.location.search || '') + (window.location.hash || '');
+                window.location.replace(target);
+              } else {
+                throw new Error('docs_missing');
+              }
+            })
+            .catch(function () {
+              if (root) {
+                root.innerHTML =
+                  '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:sans-serif;background:#FAF6F0;color:#11141B;text-align:center;">' +
+                  '<div style="max-width:460px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;">' +
+                  '<h2 style="margin:0 0 10px;font-size:18px;">हमर सुरता — GitHub Pages सेटअप</h2>' +
+                  '<p style="margin:0;font-size:14px;color:#475569;line-height:1.6;">GitHub Repository की Settings → Pages में Source को <b>GitHub Actions</b> या <b>Deploy from a branch (main → /docs)</b> पर सेट करें।</p>' +
+                  '</div></div>';
+              }
+            });
+        }, 1800);
+        window.addEventListener('DOMContentLoaded', function () {
+          if (window.__HAMAR_SURTA_MOUNTED__) clearTimeout(timer);
+        });
+      })();
+    </script>
+    <!-- RAW_STATIC_FALLBACK_END -->
+  </body>
+</html>
+

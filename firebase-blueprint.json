@@ -1,0 +1,496 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Administrator role record granting moderation and platform management access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public non-PII profile information for Hamar Surta community members.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\.]+$" },
+        "bio": { "type": "string", "maxLength": 300 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "city": { "type": "string", "maxLength": 80 },
+        "isArtist": { "type": "boolean" },
+        "artistSpecialty": { "type": "string", "maxLength": 80 },
+        "isApproved": { "type": "boolean" },
+        "isBlocked": { "type": "boolean" },
+        "blockedReason": { "type": "string", "maxLength": 300 },
+        "permissions": { "type": "object" },
+        "followersCount": { "type": "number" },
+        "followingCount": { "type": "number" },
+        "postsCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "username",
+        "bio",
+        "avatarUrl",
+        "city",
+        "isArtist",
+        "artistSpecialty",
+        "isApproved",
+        "isBlocked",
+        "blockedReason",
+        "permissions",
+        "followersCount",
+        "followingCount",
+        "postsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII record containing user email and phone number.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "phone", "createdAt", "updatedAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Community post containing photo, video, audio, or cultural text.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorUsername": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorAvatar": { "type": "string", "maxLength": 500 },
+        "mediaType": { "type": "string", "enum": ["photo", "video", "audio", "text"] },
+        "mediaUrl": { "type": "string", "maxLength": 1000 },
+        "coverUrl": { "type": "string", "maxLength": 1000 },
+        "caption": { "type": "string", "maxLength": 1500 },
+        "album": { "type": "string", "maxLength": 80 },
+        "playlist": { "type": "string", "maxLength": 80 },
+        "chhattisgarhCategory": { "type": "string", "maxLength": 80 },
+        "hashtags": { "type": "array" },
+        "isCloudGallery": { "type": "boolean" },
+        "isFullSize": { "type": "boolean" },
+        "fileSizeBytes": { "type": "number" },
+        "likesCount": { "type": "number" },
+        "commentsCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
+        "isFeatured": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "pending_approval", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "authorName",
+        "authorUsername",
+        "authorAvatar",
+        "mediaType",
+        "mediaUrl",
+        "coverUrl",
+        "caption",
+        "album",
+        "playlist",
+        "chhattisgarhCategory",
+        "hashtags",
+        "isCloudGallery",
+        "isFullSize",
+        "fileSizeBytes",
+        "likesCount",
+        "commentsCount",
+        "sharesCount",
+        "isFeatured",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PostLike": {
+      "title": "PostLike",
+      "description": "User like record on a post.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Comment on a community post.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorAvatar": { "type": "string", "maxLength": 500 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "postId", "authorId", "authorName", "authorAvatar", "text", "createdAt"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "24-hour expiring photo or video story.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorAvatar": { "type": "string", "maxLength": 500 },
+        "mediaType": { "type": "string", "enum": ["photo", "video"] },
+        "mediaUrl": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "caption": { "type": "string", "maxLength": 250 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "authorAvatar", "mediaType", "mediaUrl", "caption", "createdAt", "expiresAt"]
+    },
+    "StoryView": {
+      "title": "StoryView",
+      "description": "Record of a user viewing a story.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "viewerAvatar": { "type": "string", "maxLength": 500 },
+        "viewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "viewerName", "viewerAvatar", "viewedAt"]
+    },
+    "StoryReaction": {
+      "title": "StoryReaction",
+      "description": "Emoji reaction on a story.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reactorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "reactorAvatar": { "type": "string", "maxLength": 500 },
+        "emoji": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "reactorName", "reactorAvatar", "emoji", "createdAt"]
+    },
+    "PrivateMedia": {
+      "title": "PrivateMedia",
+      "description": "Private vault photo or video accessible only to owner and permitted viewers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "mediaType": { "type": "string", "enum": ["photo", "video"] },
+        "mediaUrl": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "caption": { "type": "string", "maxLength": 500 },
+        "allowedViewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "mediaType",
+        "mediaUrl",
+        "title",
+        "caption",
+        "allowedViewerUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Directed follow relationship between two users.",
+      "type": "object",
+      "properties": {
+        "followerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "followerAvatar": { "type": "string", "maxLength": 500 },
+        "targetName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetAvatar": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerId", "targetId", "followerName", "followerAvatar", "targetName", "targetAvatar", "createdAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Mutual friend connection request with approval state.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fromAvatar": { "type": "string", "maxLength": 500 },
+        "toName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "toAvatar": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "fromName", "fromAvatar", "toName", "toAvatar", "status", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Activity notification for likes, comments, follows, friend requests, and updates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorAvatar": { "type": "string", "maxLength": 500 },
+        "type": { "type": "string", "enum": ["like", "comment", "follow", "friend_request", "friend_accept", "story_reaction", "post_update", "system"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "targetPostId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientId", "actorId", "actorName", "actorAvatar", "type", "message", "targetPostId", "read", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "User-submitted report on inappropriate posts or accounts for admin moderation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetType": { "type": "string", "enum": ["post", "user"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterId", "reporterName", "targetType", "targetId", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "Chhattisgarhi song and audio playlist.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "description": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "ownerName", "title", "category", "description", "createdAt"]
+    },
+    "AdmissionRequest": {
+      "title": "AdmissionRequest",
+      "description": "User request for admin admission to upload photos, videos, and posts.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\.]+$" },
+        "city": { "type": "string", "maxLength": 80 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "username", "city", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global Admitter appearance, background, announcement, and access control settings.",
+      "type": "object",
+      "properties": {
+        "appTagline": { "type": "string", "maxLength": 200 },
+        "welcomeTitle": { "type": "string", "maxLength": 200 },
+        "announcementEnabled": { "type": "boolean" },
+        "announcementText": { "type": "string", "maxLength": 600 },
+        "backgroundPreset": { "type": "string", "maxLength": 60 },
+        "customBackgroundUrl": { "type": "string", "maxLength": 1000 },
+        "backgroundBlur": { "type": "number" },
+        "backgroundOverlayOpacity": { "type": "number" },
+        "accentColor": { "type": "string", "maxLength": 24 },
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 400 },
+        "allowRegistrations": { "type": "boolean" },
+        "requirePostApproval": { "type": "boolean" },
+        "allowMemberDownloads": { "type": "boolean" },
+        "showCulturalMeter": { "type": "boolean" },
+        "culturalMeterGoal": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 80 }
+      },
+      "required": [
+        "appTagline",
+        "welcomeTitle",
+        "announcementEnabled",
+        "announcementText",
+        "backgroundPreset",
+        "customBackgroundUrl",
+        "backgroundBlur",
+        "backgroundOverlayOpacity",
+        "accentColor",
+        "maintenanceMode",
+        "maintenanceMessage",
+        "allowRegistrations",
+        "requirePostApproval",
+        "allowMemberDownloads",
+        "showCulturalMeter",
+        "culturalMeterGoal",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "LinkMemory": {
+      "title": "LinkMemory",
+      "description": "Saved cultural and family memory web links.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ownerAvatar": { "type": "string", "maxLength": 500 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "url": { "type": "string", "minLength": 4, "maxLength": 1000 },
+        "category": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["active", "pending_approval", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "ownerName", "ownerAvatar", "title", "url", "category", "description", "status", "createdAt"]
+    },
+    "CloudMedia": {
+      "title": "CloudMedia",
+      "description": "Metadata document for chunked media stored permanently in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "filename": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "fileSizeBytes": { "type": "integer", "minimum": 0 },
+        "chunkCount": { "type": "integer", "minimum": 1, "maximum": 60 },
+        "isPrivate": { "type": "boolean" },
+        "privateMediaId": { "type": "string", "maxLength": 128 },
+        "allowedViewerUids": { "type": "array", "items": { "type": "string" }, "maxItems": 25 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "mimeType", "filename", "fileSizeBytes", "chunkCount", "isPrivate", "privateMediaId", "allowedViewerUids", "createdAt", "updatedAt"]
+    },
+    "CloudMediaChunk": {
+      "title": "CloudMediaChunk",
+      "description": "Binary-aligned base64 chunk subdocument for CloudMedia.",
+      "type": "object",
+      "properties": {
+        "index": { "type": "integer", "minimum": 0, "maximum": 59 },
+        "data": { "type": "string", "maxLength": 450000 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["index", "data", "ownerId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Admin role documents"
+    },
+    "/users_public/{uid}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public user profiles without PII"
+    },
+    "/users_private/{uid}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private PII user records"
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Community posts (photos, videos, audio, cultural updates)"
+    },
+    "/posts/{postId}/likes/{uid}": {
+      "schema": { "$ref": "#/entities/PostLike" },
+      "description": "Likes subcollection per post"
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PostComment" },
+      "description": "Comments subcollection per post"
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/Story" },
+      "description": "24-hour expiring stories"
+    },
+    "/stories/{storyId}/views/{uid}": {
+      "schema": { "$ref": "#/entities/StoryView" },
+      "description": "Story view receipts"
+    },
+    "/stories/{storyId}/reactions/{uid}": {
+      "schema": { "$ref": "#/entities/StoryReaction" },
+      "description": "Story emoji reactions"
+    },
+    "/private_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/PrivateMedia" },
+      "description": "Private gallery media with owner and explicit viewer allowlist"
+    },
+    "/cloud_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/CloudMedia" },
+      "description": "Chunked permanent media metadata records"
+    },
+    "/cloud_media/{mediaId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/CloudMediaChunk" },
+      "description": "Base64 media chunks guarded by parent CloudMedia access rules"
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/Follow" },
+      "description": "Follow relationships"
+    },
+    "/friend_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Friend requests and approvals"
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User activity notifications"
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Content and user moderation reports"
+    },
+    "/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "Audio song playlists"
+    },
+    "/admission_requests/{uid}": {
+      "schema": { "$ref": "#/entities/AdmissionRequest" },
+      "description": "Admin admission requests for upload privileges"
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Global application settings managed by Admitter"
+    },
+    "/link_memories/{linkId}": {
+      "schema": { "$ref": "#/entities/LinkMemory" },
+      "description": "Shared cultural and family memory web links"
+    }
+  }
+}

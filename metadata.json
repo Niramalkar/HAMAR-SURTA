@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix हमर सुरता (HAMAR SURTA)",
+  "description": "छत्तीसगढ़ का अपना आधुनिक सोशल मीडिया, संस्कृति, लोकगीत और यादों को साझा करने वाला प्लेटफॉर्म।",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
