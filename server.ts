@@ -23,6 +23,7 @@ import {
   validateMediaUrlForType,
 } from './src/utils/mediaValidation.ts';
 import { buildNssGalleryPosts } from './src/utils/nssGallerySeed.ts';
+import { isEmailIdentifier, mobilesMatch } from './src/utils/authHelpers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1386,10 +1387,10 @@ async function startServer() {
     let valid = false;
     if (envPassword) {
       const targetMobile = envMobile || store.admitterAuth?.mobile || '';
-      const mobileOk = !targetMobile || mobile === targetMobile;
+      const mobileOk = !targetMobile || mobilesMatch(targetMobile, mobile);
       valid = mobileOk && timingSafeStringEqual(password, envPassword);
     } else if (store.admitterAuth?.passwordHash) {
-      const mobileOk = !store.admitterAuth.mobile || mobile === store.admitterAuth.mobile;
+      const mobileOk = !store.admitterAuth.mobile || mobilesMatch(store.admitterAuth.mobile, mobile);
       valid =
         mobileOk &&
         verifyPassword(password, store.admitterAuth.passwordSalt, store.admitterAuth.passwordHash);
@@ -1450,7 +1451,7 @@ async function startServer() {
       res.status(409).json({ error: 'यह यूजर आईडी पहले से उपयोग में है। कृपया दूसरी चुनें।' });
       return;
     }
-    if (store.users.some((u) => u.mobile && u.mobile === mobile)) {
+    if (store.users.some((u) => u.mobile && mobilesMatch(u.mobile, mobile))) {
       res.status(409).json({ error: 'यह मोबाइल नंबर पहले से पंजीकृत है। कृपया लॉगिन करें।' });
       return;
     }
@@ -1526,11 +1527,18 @@ async function startServer() {
       return;
     }
 
+    if (isEmailIdentifier(identifier)) {
+      res.status(400).json({
+        error: 'ईमेल और पासवर्ड से लॉगिन करने के लिए ऊपर Firebase क्लाउड लॉगिन (Email / Google) का उपयोग करें।',
+      });
+      return;
+    }
+
     const asMobile = normalizeMobile(identifier);
     const user = store.users.find(
       (u) =>
         u.role === 'member' &&
-        (u.username.toLowerCase() === identifier || (asMobile.length >= 8 && u.mobile === asMobile))
+        (u.username.toLowerCase() === identifier || (asMobile.length >= 8 && mobilesMatch(u.mobile, asMobile)))
     );
 
     if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {

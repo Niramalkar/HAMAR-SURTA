@@ -2,12 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { BrandLogo } from './BrandLogo';
 import { apiFetch, setAuthToken } from '../services/api';
 import {
+  checkEmailVerificationCloud,
   getFirebaseAuthorizedDomainsConsoleUrl,
+  getFirebaseSignInProvidersConsoleUrl,
+  registerWithEmailCloud,
+  resendVerificationEmailCloud,
+  sendPasswordResetCloud,
+  signInWithEmailCloud,
   signInWithGoogleCloud,
 } from '../services/firebaseCloudBridge';
 import { isStaticHostMode } from '../services/staticHostBridge';
 import { resolveBackgroundPresentation } from '../utils/accessControl';
-import { formatCloudErrorMessage } from '../utils/cloudMedia';
+import { formatFirebaseAuthError, isEmailIdentifier } from '../utils/authHelpers';
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { ResolvedImg } from './ResolvedMedia';
 import {
@@ -32,6 +38,11 @@ import {
   Sparkles,
   Cloud,
   Music,
+  Mail,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  RefreshCw,
 } from 'lucide-react';
 
 interface AuthGateProps {
@@ -48,10 +59,24 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   onAuthenticated,
 }) => {
   const [mode, setMode] = useState<'login' | 'request' | 'admitter'>('login');
+  const [cloudAuthTab, setCloudAuthTab] = useState<'none' | 'login' | 'signup' | 'reset'>('none');
+
+  // Firebase Email/Password cloud fields
+  const [cloudEmail, setCloudEmail] = useState('');
+  const [cloudPassword, setCloudPassword] = useState('');
+  const [cloudDisplayName, setCloudDisplayName] = useState('');
+  const [cloudCity, setCloudCity] = useState('रायपुर');
+  const [cloudReason, setCloudReason] = useState(
+    'छत्तीसगढ़ी संस्कृति, श्लोक व पारिवारिक यादें साझा करने हेतु एडमिशन अनुरोध।'
+  );
+  const [cloudIsArtist, setCloudIsArtist] = useState(false);
+  const [showCloudPassword, setShowCloudPassword] = useState(false);
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState('');
 
   // Login fields
   const [identifier, setIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
 
   // Signup / Admission Request fields
   const [displayName, setDisplayName] = useState('');
@@ -59,6 +84,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [mobile, setMobile] = useState('');
   const [city, setCity] = useState('रायपुर');
   const [password, setPassword] = useState('');
+  const [showSignupPassword, setShowSignupPassword] = useState(false);
   const [reason, setReason] = useState(
     'छत्तीसगढ़ी संस्कृति, श्लोक व पारिवारिक यादें साझा करने हेतु एडमिशन अनुरोध।'
   );
@@ -70,12 +96,33 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [admitterNameHint, setAdmitterNameHint] = useState('हमर सुरता एडमिटर');
   const [admitterMobile, setAdmitterMobile] = useState('');
   const [admitterPassword, setAdmitterPassword] = useState('');
+  const [showAdmitterPassword, setShowAdmitterPassword] = useState(false);
   const [admitterDisplayName, setAdmitterDisplayName] = useState('हमर सुरता एडमिटर');
 
   const [loading, setLoading] = useState(false);
   const [cloudLoading, setCloudLoading] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [unauthorizedDomain, setUnauthorizedDomain] = useState('');
+  const [providerDisabled, setProviderDisabled] = useState(false);
+
+  const clearFeedback = () => {
+    setError('');
+    setNotice('');
+    setUnauthorizedDomain('');
+    setProviderDisabled(false);
+  };
+
+  const applyFirebaseError = (err: unknown, fallbackEmail = '') => {
+    const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+    const formatted = formatFirebaseAuthError(err, currentHost);
+    setError(formatted.message);
+    setUnauthorizedDomain(formatted.isUnauthorizedDomain ? currentHost || 'this-domain' : '');
+    setProviderDisabled(formatted.isProviderDisabled);
+    if (formatted.needsVerification && fallbackEmail) {
+      setPendingVerifyEmail(fallbackEmail);
+    }
+  };
 
   useEffect(() => {
     apiFetch<{ claimed: boolean; admitterName: string; admitterAvatar: string }>(
@@ -93,17 +140,34 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   const handleUserLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    if (!identifier.trim() || !loginPassword) {
-      setError('कृपया यूजरनेम या मोबाइल नंबर और पासवर्ड दर्ज करें।');
+    clearFeedback();
+    const cleanId = identifier.trim();
+    if (!cleanId || !loginPassword) {
+      setError('कृपया यूजरनेम, ईमेल या मोबाइल नंबर और पासवर्ड दर्ज करें।');
       return;
     }
+
+    // Automatically route email+password logins to shared Firebase Cloud Auth
+    if (isEmailIdentifier(cleanId)) {
+      setCloudLoading(true);
+      try {
+        const user = await signInWithEmailCloud(cleanId, loginPassword);
+        setPendingVerifyEmail('');
+        onAuthenticated(user);
+      } catch (err) {
+        applyFirebaseError(err, cleanId.toLowerCase());
+      } finally {
+        setCloudLoading(false);
+      }
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await apiFetch<{ token: string; user: UserPublic }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
-          identifier: identifier.trim(),
+          identifier: cleanId,
           password: loginPassword,
         }),
       });
@@ -116,9 +180,108 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   };
 
+  const handleCloudEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
+    const cleanEmail = cloudEmail.trim().toLowerCase();
+    if (!isEmailIdentifier(cleanEmail)) {
+      setError('कृपया सही ईमेल पता दर्ज करें (उदा. name@gmail.com)।');
+      return;
+    }
+
+    if (cloudAuthTab === 'reset') {
+      setCloudLoading(true);
+      try {
+        await sendPasswordResetCloud(cleanEmail);
+        setNotice(
+          `${cleanEmail} पर पासवर्ड रीसेट लिंक भेज दिया गया है। कृपया ईमेल (या Spam फ़ोल्डर) देखकर नया पासवर्ड सेट करें।`
+        );
+      } catch (err) {
+        applyFirebaseError(err);
+      } finally {
+        setCloudLoading(false);
+      }
+      return;
+    }
+
+    if (cloudPassword.length < 6) {
+      setError('पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।');
+      return;
+    }
+
+    if (cloudAuthTab === 'signup') {
+      if (!appSettings.allowRegistrations) {
+        setError('एडमिटर द्वारा नए पंजीकरण अभी अस्थायी रूप से बंद किए गए हैं।');
+        return;
+      }
+      if (!cloudDisplayName.trim()) {
+        setError('कृपया अपना पूरा नाम दर्ज करें।');
+        return;
+      }
+      setCloudLoading(true);
+      try {
+        const res = await registerWithEmailCloud({
+          displayName: cloudDisplayName.trim(),
+          email: cleanEmail,
+          password: cloudPassword,
+          city: cloudCity.trim() || 'छत्तीसगढ़',
+          isArtist: cloudIsArtist,
+          reason: cloudReason.trim(),
+        });
+        setPendingVerifyEmail(res.email);
+        setNotice(
+          `खाता बन गया! ${res.email} पर सत्यापन (Verification) लिंक भेजा गया है। लिंक पर क्लिक करने के बाद नीचे "सत्यापन जांचें" दबाएं।`
+        );
+      } catch (err) {
+        applyFirebaseError(err, cleanEmail);
+      } finally {
+        setCloudLoading(false);
+      }
+      return;
+    }
+
+    setCloudLoading(true);
+    try {
+      const user = await signInWithEmailCloud(cleanEmail, cloudPassword);
+      setPendingVerifyEmail('');
+      onAuthenticated(user);
+    } catch (err) {
+      applyFirebaseError(err, cleanEmail);
+    } finally {
+      setCloudLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    clearFeedback();
+    setCloudLoading(true);
+    try {
+      await resendVerificationEmailCloud();
+      setNotice('सत्यापन ईमेल दोबारा भेज दिया गया है। कृपया इनबॉक्स या Spam फ़ोल्डर जांचें।');
+    } catch (err) {
+      applyFirebaseError(err, pendingVerifyEmail);
+    } finally {
+      setCloudLoading(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    clearFeedback();
+    setCloudLoading(true);
+    try {
+      const user = await checkEmailVerificationCloud();
+      setPendingVerifyEmail('');
+      onAuthenticated(user);
+    } catch (err) {
+      applyFirebaseError(err, pendingVerifyEmail);
+    } finally {
+      setCloudLoading(false);
+    }
+  };
+
   const handleRequestSignup = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    clearFeedback();
 
     if (!appSettings.allowRegistrations) {
       setError('एडमिटर द्वारा नए पंजीकरण अभी अस्थायी रूप से बंद किए गए हैं।');
@@ -175,7 +338,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   const handleAdmitterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    clearFeedback();
     if (!admitterMobile.trim() || admitterPassword.length < 6) {
       setError('कृपया एडमिटर मोबाइल नंबर और कम से कम 6 अक्षरों का पासवर्ड दर्ज करें।');
       return;
@@ -202,24 +365,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   };
 
   const handleGoogleCloudLogin = async () => {
-    setError('');
-    setUnauthorizedDomain('');
+    clearFeedback();
     setCloudLoading(true);
     try {
       const user = await signInWithGoogleCloud();
+      setPendingVerifyEmail('');
       onAuthenticated(user);
     } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      const rawMsg = err instanceof Error ? err.message : String(err || '');
-      if (code === 'auth/unauthorized-domain' || rawMsg.includes('auth/unauthorized-domain')) {
-        const host = typeof window !== 'undefined' ? window.location.hostname : '';
-        setUnauthorizedDomain(host || 'this-domain');
-        setError(formatCloudErrorMessage(err));
-      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setError('Google लॉगिन विंडो बंद हो गई। कृपया दोबारा प्रयास करें।');
-      } else {
-        setError(formatCloudErrorMessage(err));
-      }
+      applyFirebaseError(err);
     } finally {
       setCloudLoading(false);
     }
@@ -363,23 +516,24 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
         {/* Right Auth Panel */}
         <section className="lg:col-span-6 w-full max-w-lg mx-auto order-1 lg:order-2">
-          <div className="bg-white/92 dark:bg-[#171A21]/92 backdrop-blur-xl border border-slate-200/90 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-xl space-y-5">
+          <div className="bg-white/92 dark:bg-[#171A21]/92 backdrop-blur-xl border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 sm:p-7 shadow-xl space-y-4">
 
-            {/* Prominent Firebase Cloud Sign-In (Syncs permanently across all phones & GitHub Pages) */}
-            <div className="space-y-2.5 p-4 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/25">
+            {/* Prominent Firebase Cloud Sign-In (Syncs permanently across Preview, all phones & GitHub Pages) */}
+            <div className="space-y-3 p-4 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/25">
               <div className="flex items-start gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-[#146C53]/12 text-[#146C53] dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
                   <Cloud className="w-4 h-4" />
                 </div>
                 <div className="space-y-0.5 min-w-0">
                   <p className="text-xs font-bold text-slate-900 dark:text-white">
-                    Firebase क्लाउड सिंक (सभी फ़ोन व GitHub लिंक)
+                    Firebase क्लाउड लॉगिन (Preview, सभी फ़ोन व GitHub एक साथ)
                   </p>
                   <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
-                    अपलोड की गई फ़ोटो, वीडियो और गाने हमेशा के लिए सेव रहें और हर फ़ोन में दिखें — इसके लिए Google से लॉगिन करें।
+                    Google या ईमेल-पासवर्ड से एक ही खाते और डेटाबेस में Preview और GitHub Pages दोनों पर लॉगिन करें।
                   </p>
                 </div>
               </div>
+
               <button
                 type="button"
                 onClick={handleGoogleCloudLogin}
@@ -405,11 +559,197 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   />
                 </svg>
                 <span>
-                  {cloudLoading
+                  {cloudLoading && cloudAuthTab === 'none'
                     ? 'Google क्लाउड से जुड़ रहा है...'
                     : 'Google से लॉगिन करें (क्लाउड सिंक)'}
                 </span>
               </button>
+
+              <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearFeedback();
+                    setCloudAuthTab((prev) => (prev === 'login' ? 'none' : 'login'));
+                  }}
+                  className={`min-h-[40px] px-2 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold border transition-colors flex items-center justify-center gap-1 whitespace-nowrap ${
+                    cloudAuthTab === 'login'
+                      ? 'bg-[#146C53] text-white border-[#146C53]'
+                      : 'bg-white/80 dark:bg-[#11141B]/80 text-[#146C53] dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-white dark:hover:bg-[#11141B]'
+                  }`}
+                >
+                  <Mail className="w-3.5 h-3.5 shrink-0" />
+                  <span>ईमेल लॉगिन</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearFeedback();
+                    setCloudAuthTab((prev) => (prev === 'signup' ? 'none' : 'signup'));
+                  }}
+                  className={`min-h-[40px] px-2 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold border transition-colors whitespace-nowrap ${
+                    cloudAuthTab === 'signup'
+                      ? 'bg-[#146C53] text-white border-[#146C53]'
+                      : 'bg-white/80 dark:bg-[#11141B]/80 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-[#11141B]'
+                  }`}
+                >
+                  नया खाता
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearFeedback();
+                    setCloudAuthTab((prev) => (prev === 'reset' ? 'none' : 'reset'));
+                  }}
+                  className={`min-h-[40px] px-2 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold border transition-colors whitespace-nowrap ${
+                    cloudAuthTab === 'reset'
+                      ? 'bg-[#D95D24] text-white border-[#D95D24]'
+                      : 'bg-white/80 dark:bg-[#11141B]/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-[#11141B]'
+                  }`}
+                >
+                  पासवर्ड रीसेट
+                </button>
+              </div>
+
+              {cloudAuthTab !== 'none' && (
+                <form
+                  onSubmit={handleCloudEmailSubmit}
+                  className="space-y-2.5 pt-2 border-t border-emerald-200/70 dark:border-emerald-900/50"
+                >
+                  {cloudAuthTab === 'signup' && (
+                    <div className="relative">
+                      <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                      <input
+                        type="text"
+                        value={cloudDisplayName}
+                        onChange={(e) => setCloudDisplayName(e.target.value)}
+                        placeholder="पूरा नाम"
+                        maxLength={FIELD_LIMITS.displayNameMax}
+                        required
+                        className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141B] text-sm"
+                      />
+                    </div>
+                  )}
+
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                      type="email"
+                      value={cloudEmail}
+                      onChange={(e) => setCloudEmail(e.target.value)}
+                      placeholder="ईमेल पता (name@gmail.com)"
+                      autoComplete="email"
+                      required
+                      className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141B] text-sm"
+                    />
+                  </div>
+
+                  {cloudAuthTab !== 'reset' && (
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                      <input
+                        type={showCloudPassword ? 'text' : 'password'}
+                        value={cloudPassword}
+                        onChange={(e) => setCloudPassword(e.target.value)}
+                        placeholder="पासवर्ड (कम से कम 6 अक्षर)"
+                        autoComplete={cloudAuthTab === 'signup' ? 'new-password' : 'current-password'}
+                        required
+                        minLength={6}
+                        className="w-full min-h-[44px] pl-10 pr-11 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141B] text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCloudPassword((v) => !v)}
+                        aria-label={showCloudPassword ? 'पासवर्ड छुपाएं' : 'पासवर्ड दिखाएं'}
+                        className="absolute right-2 top-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        {showCloudPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  )}
+
+                  {cloudAuthTab === 'signup' && (
+                    <>
+                      <div className="relative">
+                        <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                        <input
+                          type="text"
+                          value={cloudCity}
+                          onChange={(e) => setCloudCity(e.target.value)}
+                          placeholder="शहर / जिला"
+                          maxLength={FIELD_LIMITS.cityMax}
+                          className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141B] text-sm"
+                        />
+                      </div>
+                      <div className="relative">
+                        <FileText className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                        <input
+                          type="text"
+                          value={cloudReason}
+                          onChange={(e) => setCloudReason(e.target.value)}
+                          maxLength={300}
+                          placeholder="एडमिशन अनुरोध का विवरण"
+                          className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141B] text-sm"
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer min-h-[32px]">
+                        <input
+                          type="checkbox"
+                          checked={cloudIsArtist}
+                          onChange={(e) => setCloudIsArtist(e.target.checked)}
+                          className="rounded accent-[#146C53] w-4 h-4"
+                        />
+                        <span>मैं छत्तीसगढ़ी कलाकार / लोक रचनाकार हूँ</span>
+                      </label>
+                    </>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={cloudLoading || loading}
+                    className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60"
+                  >
+                    <span>
+                      {cloudLoading
+                        ? 'कृपया प्रतीक्षा करें...'
+                        : cloudAuthTab === 'signup'
+                          ? 'क्लाउड खाता बनाएं (सत्यापन ईमेल भेजें)'
+                          : cloudAuthTab === 'reset'
+                            ? 'पासवर्ड रीसेट लिंक भेजें'
+                            : 'ईमेल से क्लाउड लॉगिन करें'}
+                    </span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </form>
+              )}
+
+              {pendingVerifyEmail && (
+                <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-[11px] text-blue-900 dark:text-blue-200 space-y-2">
+                  <p>
+                    <strong>{pendingVerifyEmail}</strong> पर सत्यापन लिंक भेजा गया है। लिंक पर क्लिक करने के बाद नीचे जांचें:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCheckVerification}
+                      disabled={cloudLoading}
+                      className="min-h-[36px] px-3 py-1 rounded-lg bg-[#146C53] text-white font-semibold flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      सत्यापन जांचें व प्रवेश करें
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResendVerification}
+                      disabled={cloudLoading}
+                      className="min-h-[36px] px-3 py-1 rounded-lg bg-white dark:bg-[#11141B] border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 font-semibold disabled:opacity-60"
+                    >
+                      लिंक पुनः भेजें
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {unauthorizedDomain && (
                 <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
                   <p>
@@ -426,6 +766,22 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   </a>
                 </div>
               )}
+
+              {providerDisabled && (
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                  <p>
+                    Firebase Console → Authentication → Sign-in method में <strong>Email/Password</strong> को Enable करें।
+                  </p>
+                  <a
+                    href={getFirebaseSignInProvidersConsoleUrl()}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-block text-[#146C53] dark:text-emerald-400 font-semibold underline"
+                  >
+                    Firebase Sign-in Providers खोलें
+                  </a>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-3 text-[11px] text-slate-400">
@@ -439,7 +795,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 type="button"
                 onClick={() => {
                   setMode('login');
-                  setError('');
+                  clearFeedback();
                 }}
                 className={`flex-1 min-h-[42px] px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                   mode === 'login'
@@ -453,7 +809,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 type="button"
                 onClick={() => {
                   setMode('request');
-                  setError('');
+                  clearFeedback();
                 }}
                 className={`flex-1 min-h-[42px] px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                   mode === 'request'
@@ -467,7 +823,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 type="button"
                 onClick={() => {
                   setMode('admitter');
-                  setError('');
+                  clearFeedback();
                 }}
                 className={`flex-1 min-h-[42px] px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap flex items-center justify-center gap-1 ${
                   mode === 'admitter'
@@ -482,7 +838,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
             {staticHost && (
               <div className="p-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
-                नीचे के लोकल टैब केवल इसी ब्राउज़र की मेमोरी में सेव होते हैं। सभी फ़ोन और GitHub लिंक पर एक साथ डेटा दिखाने के लिए ऊपर <strong>Google से लॉगिन करें</strong>।
+                नीचे के लोकल टैब केवल इसी ब्राउज़र की मेमोरी में सेव होते हैं। सभी फ़ोन, AI Studio Preview और GitHub लिंक पर एक ही लॉगिन और डेटा के लिए ऊपर <strong>Google या ईमेल क्लाउड लॉगिन</strong> का उपयोग करें।
+              </div>
+            )}
+
+            {notice && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200 text-xs flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>{notice}</span>
               </div>
             )}
 
@@ -499,7 +862,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <div className="space-y-1">
                   <h2 className="text-lg font-bold">सदस्य लॉगिन</h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    अपनी बनाई हुई यूजर आईडी या मोबाइल नंबर और पासवर्ड से प्रवेश करें।
+                    ईमेल (क्लाउड सिंक), यूजर आईडी या मोबाइल नंबर और पासवर्ड से प्रवेश करें।
                   </p>
                 </div>
 
@@ -509,7 +872,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     type="text"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="यूजर आईडी या मोबाइल नंबर"
+                    placeholder="ईमेल, यूजर आईडी या मोबाइल नंबर"
+                    autoComplete="username"
                     required
                     className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#D95D24]"
                   />
@@ -518,21 +882,30 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                   <input
-                    type="password"
+                    type={showLoginPassword ? 'text' : 'password'}
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
                     placeholder="पासवर्ड"
+                    autoComplete="current-password"
                     required
-                    className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#D95D24]"
+                    className="w-full min-h-[44px] pl-10 pr-11 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#D95D24]"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowLoginPassword((v) => !v)}
+                    aria-label={showLoginPassword ? 'पासवर्ड छुपाएं' : 'पासवर्ड दिखाएं'}
+                    className="absolute right-2 top-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                  >
+                    {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
 
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || cloudLoading}
                   className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#D95D24] to-[#E87A2B] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60"
                 >
-                  <span>{loading ? 'जांचा जा रहा है...' : 'लॉगिन करें'}</span>
+                  <span>{loading || cloudLoading ? 'जांचा जा रहा है...' : 'लॉगिन करें'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
 
@@ -540,7 +913,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   नए सदस्य हैं?{' '}
                   <button
                     type="button"
-                    onClick={() => setMode('request')}
+                    onClick={() => {
+                      setMode('request');
+                      clearFeedback();
+                    }}
                     className="text-[#D95D24] font-semibold hover:underline"
                   >
                     आईडी बनाएं व एडमिशन रिक्वेस्ट भेजें
@@ -623,14 +999,23 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       <div className="relative">
                         <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                         <input
-                          type="password"
+                          type={showSignupPassword ? 'text' : 'password'}
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
                           placeholder="पासवर्ड (कम से कम 6 अक्षर)"
+                          autoComplete="new-password"
                           minLength={6}
                           required
-                          className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm"
+                          className="w-full min-h-[44px] pl-10 pr-11 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm"
                         />
+                        <button
+                          type="button"
+                          onClick={() => setShowSignupPassword((v) => !v)}
+                          aria-label={showSignupPassword ? 'पासवर्ड छुपाएं' : 'पासवर्ड दिखाएं'}
+                          className="absolute right-2 top-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                        >
+                          {showSignupPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
                       </div>
                     </div>
 
@@ -724,13 +1109,22 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                   <input
-                    type="password"
+                    type={showAdmitterPassword ? 'text' : 'password'}
                     value={admitterPassword}
                     onChange={(e) => setAdmitterPassword(e.target.value)}
                     placeholder="एडमिटर पासवर्ड"
+                    autoComplete="current-password"
                     required
-                    className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#D95D24]"
+                    className="w-full min-h-[44px] pl-10 pr-11 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#D95D24]"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdmitterPassword((v) => !v)}
+                    aria-label={showAdmitterPassword ? 'पासवर्ड छुपाएं' : 'पासवर्ड दिखाएं'}
+                    className="absolute right-2 top-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                  >
+                    {showAdmitterPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
 
                 <button

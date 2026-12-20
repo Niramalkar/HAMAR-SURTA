@@ -1,9 +1,16 @@
 import {
+  createUserWithEmailAndPassword,
   getRedirectResult,
   onAuthStateChanged,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updatePassword,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -75,17 +82,52 @@ import type {
   UserPublic,
 } from '../types';
 
+import { formatFirebaseAuthError, getFirebaseAuthConsoleUrls } from '../utils/authHelpers';
+
 const ADMIN_EMAIL = 'gangberrt@gmail.com';
 const FIREBASE_CLOUD_FLAG_KEY = 'hamar_surta_firebase_cloud_session';
 const FIREBASE_REDIRECT_PENDING_KEY = 'hamar_surta_firebase_redirect_pending';
+const FIREBASE_PENDING_SIGNUP_PREFIX = 'hamar_surta_pending_signup_';
 const SETTINGS_DOC_ID = 'global';
 const LOCAL_LOGS_KEY = 'hamar_surta_cloud_admin_logs_v1';
 
 let firebaseCloudActive = false;
 
+interface PendingSignupMeta {
+  displayName: string;
+  city: string;
+  isArtist: boolean;
+  reason: string;
+}
+
+function savePendingSignupMeta(uid: string, meta: PendingSignupMeta): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(`${FIREBASE_PENDING_SIGNUP_PREFIX}${uid}`, JSON.stringify(meta));
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function consumePendingSignupMeta(uid: string): PendingSignupMeta | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const key = `${FIREBASE_PENDING_SIGNUP_PREFIX}${uid}`;
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    sessionStorage.removeItem(key);
+    return JSON.parse(raw) as PendingSignupMeta;
+  } catch {
+    return null;
+  }
+}
+
 export function getFirebaseAuthorizedDomainsConsoleUrl(): string {
-  const pid = encodeURIComponent(firebaseConfig.projectId || 'project-64e4fc38-84d5-4d53-91c');
-  return `https://console.firebase.google.com/project/${pid}/authentication/settings`;
+  return getFirebaseAuthConsoleUrls(firebaseConfig.projectId).authorizedDomainsUrl;
+}
+
+export function getFirebaseSignInProvidersConsoleUrl(): string {
+  return getFirebaseAuthConsoleUrls(firebaseConfig.projectId).signInProvidersUrl;
 }
 
 function setRedirectPending(pending: boolean): void {
@@ -574,7 +616,13 @@ export async function ensureCloudUserRecord(firebaseUser: User): Promise<UserPub
     throw new Error('एडमिटर द्वारा नए पंजीकरण अभी अस्थायी रूप से बंद किए गए हैं।');
   }
 
-  const displayName = (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'हमर सुरता सदस्य').slice(0, 80);
+  const pendingMeta = consumePendingSignupMeta(uid);
+  const displayName = (
+    pendingMeta?.displayName ||
+    firebaseUser.displayName ||
+    firebaseUser.email?.split('@')[0] ||
+    'हमर सुरता सदस्य'
+  ).slice(0, 80);
   const username = sanitizeUsername(
     firebaseUser.email?.split('@')[0] || displayName,
     uid
@@ -582,6 +630,12 @@ export async function ensureCloudUserRecord(firebaseUser: User): Promise<UserPub
   const avatarUrl = (
     firebaseUser.photoURL || './src/assets/images/cg_artist_portrait_1797066206454.jpg'
   ).slice(0, 500);
+  const city = (isAdmin ? 'रायपुर, छत्तीसगढ़' : pendingMeta?.city || 'छत्तीसगढ़').slice(0, 80);
+  const isArtist = isAdmin ? true : Boolean(pendingMeta?.isArtist);
+  const admissionReason = (
+    pendingMeta?.reason ||
+    'Firebase क्लाउड अकाउंट द्वारा नया सदस्य एडमिशन अनुरोध।'
+  ).slice(0, 300);
 
   const permissions = isAdmin ? { ...DEFAULT_USER_PERMISSIONS } : { ...RESTRICTED_USER_PERMISSIONS };
 
@@ -593,9 +647,9 @@ export async function ensureCloudUserRecord(firebaseUser: User): Promise<UserPub
       ? 'हमर सुरता क्लाउड गैलरी, छत्तीसगढ़ी श्लोक अउ समुदाय एडमिटर।'
       : 'छत्तीसगढ़ की माटी अउ सुरता से जुड़े नए संगवारी।',
     avatarUrl,
-    city: isAdmin ? 'रायपुर, छत्तीसगढ़' : 'छत्तीसगढ़',
-    isArtist: isAdmin,
-    artistSpecialty: isAdmin ? 'सांस्कृतिक संरक्षक एवं एडमिटर' : '',
+    city,
+    isArtist,
+    artistSpecialty: isAdmin ? 'सांस्कृतिक संरक्षक एवं एडमिटर' : isArtist ? 'लोक कलाकार' : '',
     isApproved: isAdmin,
     isBlocked: false,
     blockedReason: '',
@@ -631,8 +685,8 @@ export async function ensureCloudUserRecord(firebaseUser: User): Promise<UserPub
         uid,
         displayName,
         username,
-        city: 'छत्तीसगढ़',
-        reason: 'Google क्लाउड अकाउंट द्वारा नया सदस्य एडमिशन अनुरोध।',
+        city,
+        reason: admissionReason,
         status: 'pending',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -708,6 +762,96 @@ export async function signInWithGoogleCloud(): Promise<UserPublic> {
     }
     throw err;
   }
+}
+
+export async function signInWithEmailCloud(
+  email: string,
+  password: string
+): Promise<UserPublic> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+  if (!cred.user.emailVerified) {
+    try {
+      await reload(cred.user);
+    } catch {
+      // Ignore reload failure and fall back to existing flag
+    }
+  }
+  if (!cred.user.emailVerified) {
+    setFirebaseCloudMode(false);
+    throw Object.assign(
+      new Error('कृपया पहले अपने ईमेल इनबॉक्स में भेजे गए लिंक से खाता सत्यापित (Verify) करें।'),
+      { code: 'EMAIL_NOT_VERIFIED' }
+    );
+  }
+  setRedirectPending(false);
+  setFirebaseCloudMode(true);
+  return ensureCloudUserRecord(cred.user);
+}
+
+export async function registerWithEmailCloud(input: {
+  displayName: string;
+  email: string;
+  password: string;
+  city?: string;
+  isArtist?: boolean;
+  reason?: string;
+}): Promise<{ email: string; needsVerification: true }> {
+  const cleanEmail = input.email.trim().toLowerCase();
+  const cleanName = input.displayName.trim().slice(0, 80);
+  const cred = await createUserWithEmailAndPassword(auth, cleanEmail, input.password);
+  try {
+    if (cleanName) {
+      await updateProfile(cred.user, { displayName: cleanName });
+    }
+  } catch {
+    // Non-fatal profile name update
+  }
+  savePendingSignupMeta(cred.user.uid, {
+    displayName: cleanName || cleanEmail.split('@')[0] || 'हमर सुरता सदस्य',
+    city: (input.city || 'छत्तीसगढ़').trim().slice(0, 80),
+    isArtist: Boolean(input.isArtist),
+    reason: (
+      input.reason || 'Firebase क्लाउड अकाउंट द्वारा नया सदस्य एडमिशन अनुरोध।'
+    )
+      .trim()
+      .slice(0, 300),
+  });
+  await sendEmailVerification(cred.user);
+  setFirebaseCloudMode(false);
+  return { email: cleanEmail, needsVerification: true };
+}
+
+export async function resendVerificationEmailCloud(): Promise<void> {
+  await auth.authStateReady();
+  const current = auth.currentUser;
+  if (!current) {
+    throw new Error('सत्यापन ईमेल भेजने के लिए कृपया अपना ईमेल और पासवर्ड डालकर एक बार लॉगिन दबाएं।');
+  }
+  await sendEmailVerification(current);
+}
+
+export async function checkEmailVerificationCloud(): Promise<UserPublic> {
+  await auth.authStateReady();
+  const current = auth.currentUser;
+  if (!current) {
+    throw new Error('कृपया अपना ईमेल और पासवर्ड डालकर लॉगिन करें।');
+  }
+  await reload(current);
+  const refreshed = auth.currentUser;
+  if (!refreshed || !refreshed.emailVerified) {
+    throw Object.assign(
+      new Error('ईमेल अभी सत्यापित नहीं हुआ है। कृपया इनबॉक्स/स्पैम में भेजे गए लिंक पर क्लिक करें।'),
+      { code: 'EMAIL_NOT_VERIFIED' }
+    );
+  }
+  setFirebaseCloudMode(true);
+  return ensureCloudUserRecord(refreshed);
+}
+
+export async function sendPasswordResetCloud(email: string): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase();
+  await sendPasswordResetEmail(auth, cleanEmail);
 }
 
 export async function signOutFirebaseCloud(): Promise<void> {
@@ -942,10 +1086,27 @@ export async function handleFirebaseCloudFetch(
     }
 
     if (pathname === '/api/auth/change-password' && method === 'POST') {
-      return jsonResponse(
-        { error: 'Google क्लाउड अकाउंट का पासवर्ड Google Account सेटिंग्स से ही बदला जाता है।' },
-        400
+      const body = await parseRequestJson(init);
+      const newPassword = String(body.newPassword || '');
+      const current = auth.currentUser;
+      const usesPasswordProvider = Boolean(
+        current?.providerData.some((p) => p.providerId === 'password')
       );
+      if (!current || !usesPasswordProvider) {
+        return jsonResponse(
+          { error: 'Google क्लाउड अकाउंट का पासवर्ड Google Account सेटिंग्स से ही बदला जाता है।' },
+          400
+        );
+      }
+      if (newPassword.length < 6) {
+        return jsonResponse({ error: 'पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।' }, 400);
+      }
+      try {
+        await updatePassword(current, newPassword);
+      } catch (err) {
+        return jsonResponse({ error: formatFirebaseAuthError(err).message }, 400);
+      }
+      return jsonResponse({ ok: true });
     }
 
     if (pathname === '/api/auth/account' && method === 'DELETE') {
@@ -2236,7 +2397,7 @@ export async function handleFirebaseCloudFetch(
         return jsonResponse(
           {
             error:
-              'Google क्लाउड लॉगिन खातों का पासवर्ड Google Account द्वारा ही सुरक्षित रहता है; इसे यहाँ से बदलने की आवश्यकता नहीं है।',
+              'Firebase क्लाउड खातों का पासवर्ड Google Account या लॉगिन स्क्रीन के "पासवर्ड रीसेट" लिंक से ही बदला जाता है।',
           },
           400
         );

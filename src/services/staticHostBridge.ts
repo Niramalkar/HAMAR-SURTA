@@ -18,6 +18,7 @@ import {
 } from '../utils/cloudMedia';
 import { deleteLocalMediaBlob, saveLocalMediaBlob } from '../utils/cloudMediaCache';
 import { coerceNonNegativeInt, validateMediaUrlForType } from '../utils/mediaValidation';
+import { isEmailIdentifier, mobilesMatch } from '../utils/authHelpers';
 import type {
   AdmissionRequestItem,
   AppSettings,
@@ -738,7 +739,7 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     if (!store.admitterAuth?.passwordHash) {
       return jsonResponse({ error: 'कृपया पहले एडमिटर पासवर्ड सेट (Claim) करें।' }, 400);
     }
-    const mobileOk = !store.admitterAuth.mobile || mobile === store.admitterAuth.mobile;
+    const mobileOk = !store.admitterAuth.mobile || mobilesMatch(store.admitterAuth.mobile, mobile);
     const valid = mobileOk && (await verifyPassword(password, store.admitterAuth.passwordSalt, store.admitterAuth.passwordHash));
     if (!valid) {
       return jsonResponse({ error: 'मोबाइल नंबर या पासवर्ड गलत है।' }, 401);
@@ -779,7 +780,7 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     if (store.users.some((u) => u.username === username)) {
       return jsonResponse({ error: 'यह यूजर आईडी पहले से उपयोग में है।' }, 409);
     }
-    if (store.users.some((u) => u.mobile === mobile)) {
+    if (store.users.some((u) => u.mobile && mobilesMatch(u.mobile, mobile))) {
       return jsonResponse({ error: 'यह मोबाइल नंबर पहले से पंजीकृत है।' }, 409);
     }
 
@@ -842,12 +843,31 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     const identifier = String(body.identifier || '').trim().toLowerCase();
     const password = String(body.password || '');
     const asMobile = normalizeMobile(identifier);
-    const user = store.users.find(
+    if (isEmailIdentifier(identifier)) {
+      return jsonResponse(
+        { error: 'ईमेल और पासवर्ड से लॉगिन करने के लिए ऊपर Firebase क्लाउड लॉगिन (Email / Google) का उपयोग करें।' },
+        400
+      );
+    }
+    const members = store.users.filter((u) => u.role === 'member');
+    const user = members.find(
       (u) =>
-        u.role === 'member' &&
-        (u.username.toLowerCase() === identifier || (asMobile.length >= 8 && u.mobile === asMobile))
+        u.username.toLowerCase() === identifier ||
+        (asMobile.length >= 8 && Boolean(u.mobile) && mobilesMatch(u.mobile || '', asMobile))
     );
-    if (!user || !(await verifyPassword(password, user.passwordSalt, user.passwordHash))) {
+    if (!user) {
+      if (members.length === 0) {
+        return jsonResponse(
+          {
+            error:
+              'इस ब्राउज़र की लोकल मेमोरी में कोई सदस्य खाता नहीं है। AI Studio Preview और GitHub Pages दोनों में एक साथ लॉगिन करने के लिए ऊपर Firebase क्लाउड लॉगिन (Email या Google) का उपयोग करें।',
+          },
+          401
+        );
+      }
+      return jsonResponse({ error: 'यूजरनेम/मोबाइल नंबर या पासवर्ड गलत है।' }, 401);
+    }
+    if (!(await verifyPassword(password, user.passwordSalt, user.passwordHash))) {
       return jsonResponse({ error: 'यूजरनेम/मोबाइल नंबर या पासवर्ड गलत है।' }, 401);
     }
     if (user.isBlocked) {
