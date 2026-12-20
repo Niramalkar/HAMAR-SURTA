@@ -47,6 +47,8 @@ jobs:
       - name: Verify Pages entry files
         run: |
           test -f dist/index.html || { echo "ERROR: dist/index.html missing!"; exit 1; }
+          test -d dist/assets || { echo "ERROR: dist/assets missing!"; exit 1; }
+          test -d dist/src/assets || { echo "ERROR: dist/src/assets missing!"; exit 1; }
           test -f dist/404.html || cp dist/index.html dist/404.html
           touch dist/.nojekyll
           echo "Verified dist/ contents:"
@@ -58,8 +60,9 @@ jobs:
           enablement: true
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v4
+        uses: actions/upload-pages-artifact@v3
         with:
+          name: github-pages
           path: ./dist
 
   deploy:
@@ -72,4 +75,5 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
-
+        with:
+          artifact_name: github-pages
