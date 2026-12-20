@@ -445,7 +445,9 @@ export const PrivateVaultView: React.FC<PrivateVaultViewProps> = ({
                         onChange={(e) => {
                           if (e.target.checked) {
                             setSelectedUids((prev) =>
-                              prev.includes(u.uid) ? prev : [...prev, u.uid].slice(0, 25)
+                              prev.includes(u.uid)
+                                ? prev
+                                : [...prev, u.uid].slice(0, FIELD_LIMITS.maxPrivateViewers)
                             );
                           } else {
                             setSelectedUids((prev) => prev.filter((id) => id !== u.uid));

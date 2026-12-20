@@ -295,6 +295,7 @@ export const AudioSectionView: React.FC<AudioSectionViewProps> = ({
                 value={currentTime}
                 onChange={(e) => onSeek(parseFloat(e.target.value))}
                 className="flex-1 accent-[#E87A2B]"
+                aria-label="गाने की समय स्थिति"
               />
               <span className="tabular-nums w-9 text-white/75 text-right">{formatTime(duration)}</span>
             </div>

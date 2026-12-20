@@ -292,6 +292,11 @@ function MainApp() {
     setComposerOpen(false);
     setShowAdmissionModal(false);
     setQrPost(null);
+    setQrSharedPost(null);
+    setQrSharedError('');
+    setGlobalSearch('');
+    setHomeFeedFilter('all');
+    setFeedError('');
     setActiveTab('home');
   }, []);
 
@@ -340,11 +345,12 @@ function MainApp() {
     };
     document.addEventListener('visibilitychange', handleWake);
     window.addEventListener('focus', handleWake);
+    const pollMs = isFirebaseCloudMode() ? 120000 : 15000;
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         loadAllData();
       }
-    }, 15000);
+    }, pollMs);
     return () => {
       document.removeEventListener('visibilitychange', handleWake);
       window.removeEventListener('focus', handleWake);
@@ -902,7 +908,7 @@ function MainApp() {
                 }`}
               >
                 <ShieldCheck className="w-4 h-4" />
-                <span className="text-[#0f2b1c]">एडमिटर</span>
+                <span>एडमिटर</span>
               </button>
             )}
             <button

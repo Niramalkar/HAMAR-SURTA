@@ -199,9 +199,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {isOwn && (
                 <label
                   title="प्रोफ़ाइल फोटो बदलें"
-                  className="absolute inset-0 bg-black/40 opacity-0 hover:opacity-100 flex items-center justify-center text-white cursor-pointer transition-opacity"
+                  aria-label="प्रोफ़ाइल फोटो बदलें"
+                  className="absolute inset-0 bg-black/0 sm:hover:bg-black/40 flex items-end justify-end sm:items-center sm:justify-center p-1 sm:p-0 text-white cursor-pointer transition-colors group"
                 >
-                  <Camera className="w-5 h-5" />
+                  <span className="w-6 h-6 sm:w-auto sm:h-auto rounded-full bg-slate-900/80 sm:bg-transparent flex items-center justify-center sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shadow-sm sm:shadow-none">
+                    <Camera className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
+                  </span>
                   <input type="file" accept="image/*" onChange={handleAvatarUpload} className="hidden" />
                 </label>
               )}

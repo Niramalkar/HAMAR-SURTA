@@ -84,7 +84,7 @@ const LOCAL_LOGS_KEY = 'hamar_surta_cloud_admin_logs_v1';
 let firebaseCloudActive = false;
 
 export function getFirebaseAuthorizedDomainsConsoleUrl(): string {
-  const pid = encodeURIComponent(firebaseConfig.projectId || 'august-respect-f6t0w');
+  const pid = encodeURIComponent(firebaseConfig.projectId || 'project-64e4fc38-84d5-4d53-91c');
   return `https://console.firebase.google.com/project/${pid}/authentication/settings`;
 }
 
@@ -1490,7 +1490,7 @@ export async function handleFirebaseCloudFetch(
           text,
           createdAt: serverTimestamp(),
         });
-        const nextCount = Number(postData.commentsCount || 0) + 1;
+        const nextCount = coerceNonNegativeInt(postData.commentsCount) + 1;
         await updateDoc(postRef, {
           commentsCount: nextCount,
           updatedAt: serverTimestamp(),
@@ -1517,7 +1517,20 @@ export async function handleFirebaseCloudFetch(
       }
 
       if (subRoute === 'comments' && subId && method === 'DELETE') {
-        await deleteDoc(doc(db, 'posts', postId, 'comments', subId));
+        const commentRef = doc(db, 'posts', postId, 'comments', subId);
+        const commentSnap = await getDoc(commentRef);
+        if (!commentSnap.exists()) {
+          return jsonResponse({ error: 'कमेंट नहीं मिला।' }, 404);
+        }
+        const commentAuthorId = String(commentSnap.data()?.authorId || '');
+        if (
+          caller.role !== 'admitter' &&
+          commentAuthorId !== caller.uid &&
+          String(postData.authorId || '') !== caller.uid
+        ) {
+          return jsonResponse({ error: 'कमेंट हटाने की अनुमति नहीं है।' }, 403);
+        }
+        await deleteDoc(commentRef);
         const currentComments = coerceNonNegativeInt(postData.commentsCount);
         const nextCount = Math.max(0, currentComments - 1);
         if (currentComments > 0) {
@@ -1607,12 +1620,20 @@ export async function handleFirebaseCloudFetch(
       }
 
       if (action === 'view') {
-        await setDoc(doc(db, 'stories', storyId, 'views', caller.uid), {
-          uid: caller.uid,
-          viewerName: caller.displayName.slice(0, 80),
-          viewerAvatar: caller.avatarUrl.slice(0, 500),
-          viewedAt: serverTimestamp(),
-        });
+        const viewRef = doc(db, 'stories', storyId, 'views', caller.uid);
+        const existingView = await getDoc(viewRef).catch(() => null);
+        if (!existingView || !existingView.exists()) {
+          await setDoc(viewRef, {
+            uid: caller.uid,
+            viewerName: caller.displayName.slice(0, 80),
+            viewerAvatar: caller.avatarUrl.slice(0, 500),
+            viewedAt: serverTimestamp(),
+          });
+        }
+        const canSeeStats = caller.role === 'admitter' || storyData.authorId === caller.uid;
+        if (!canSeeStats) {
+          return jsonResponse({ views: [], reactions: [] });
+        }
         const [viewsSnap, reactSnap] = await Promise.all([
           getDocs(query(collection(db, 'stories', storyId, 'views'), limit(50))),
           getDocs(query(collection(db, 'stories', storyId, 'reactions'), limit(50))),
@@ -1685,8 +1706,15 @@ export async function handleFirebaseCloudFetch(
       const body = await parseRequestJson(init);
       const title = String(body.title || '').trim().slice(0, 120);
       const url = String(body.url || '').trim().slice(0, 1000);
-      if (!title || url.length < 4) {
-        return jsonResponse({ error: 'मान्य शीर्षक और वेब लिंक आवश्यक है।' }, 400);
+      let isSafeHttpUrl = false;
+      try {
+        const parsed = new URL(url);
+        isSafeHttpUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {
+        isSafeHttpUrl = false;
+      }
+      if (!title || !isSafeHttpUrl) {
+        return jsonResponse({ error: 'कृपया मान्य शीर्षक और http/https लिंक दर्ज करें।' }, 400);
       }
       const linkId = makeId('lnk');
       const status: LinkMemoryItem['status'] = caller.role === 'admitter' ? 'active' : 'pending_approval';
@@ -1956,14 +1984,19 @@ export async function handleFirebaseCloudFetch(
 
     if (pathname === '/api/reports' && method === 'POST') {
       const body = await parseRequestJson(init);
+      const targetId = String(body.targetId || '').trim().slice(0, 128);
+      const reason = String(body.reason || '').trim().slice(0, 300);
+      if (!targetId || !/^[a-zA-Z0-9_-]+$/.test(targetId) || !reason) {
+        return jsonResponse({ error: 'कृपया मान्य रिपोर्ट कारण दर्ज करें।' }, 400);
+      }
       const reportId = makeId('rep');
       await setDoc(doc(db, 'reports', reportId), {
         id: reportId,
         reporterId: caller.uid,
         reporterName: caller.displayName.slice(0, 80),
         targetType: body.targetType === 'user' ? 'user' : 'post',
-        targetId: String(body.targetId || '').slice(0, 128),
-        reason: String(body.reason || 'अन्य').trim().slice(0, 300),
+        targetId,
+        reason,
         status: 'open',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1993,22 +2026,24 @@ export async function handleFirebaseCloudFetch(
         );
         const userMap = new Map(usersList.map((u) => [u.uid, u]));
 
-        const admissionRequests: AdmissionRequestItem[] = reqsSnap.docs.map((d) => {
-          const v = d.data();
-          const u = userMap.get(String(v.uid));
-          return {
-            uid: String(v.uid),
-            displayName: String(v.displayName || u?.displayName || ''),
-            username: String(v.username || u?.username || ''),
-            mobile: u?.mobile || '',
-            city: String(v.city || u?.city || ''),
-            reason: String(v.reason || ''),
-            status: (v.status as AdmissionRequestItem['status']) || 'pending',
-            permissions: u?.permissions || { ...DEFAULT_USER_PERMISSIONS },
-            createdAtMs: tsToMs(v.createdAt),
-            updatedAtMs: tsToMs(v.updatedAt),
-          };
-        });
+        const admissionRequests: AdmissionRequestItem[] = reqsSnap.docs
+          .filter((d) => userMap.has(String(d.data().uid || d.id)))
+          .map((d) => {
+            const v = d.data();
+            const u = userMap.get(String(v.uid));
+            return {
+              uid: String(v.uid),
+              displayName: String(v.displayName || u?.displayName || ''),
+              username: String(v.username || u?.username || ''),
+              mobile: u?.mobile || '',
+              city: String(v.city || u?.city || ''),
+              reason: String(v.reason || ''),
+              status: (v.status as AdmissionRequestItem['status']) || 'pending',
+              permissions: u?.permissions || { ...DEFAULT_USER_PERMISSIONS },
+              createdAtMs: tsToMs(v.createdAt),
+              updatedAtMs: tsToMs(v.updatedAt),
+            };
+          });
 
         const allPosts = postsSnap.docs
           .map((d) => mapDocToPost(d.data(), false))
@@ -2474,10 +2509,15 @@ export function subscribeFirebaseCloudEvents(handlers: {
   const unsubs: Array<() => void> = [];
 
   const settingsRef = doc(db, 'app_settings', SETTINGS_DOC_ID);
+  let settingsReady = false;
   unsubs.push(
     onSnapshot(
       settingsRef,
       (snap) => {
+        if (!settingsReady) {
+          settingsReady = true;
+          return;
+        }
         if (snap.exists()) {
           handlers.onSettingsUpdated?.(serializeAppSettingsFromDoc(snap.data()));
         }
@@ -2488,10 +2528,15 @@ export function subscribeFirebaseCloudEvents(handlers: {
 
   const uid = auth.currentUser?.uid;
   if (uid) {
+    let statusReady = false;
     unsubs.push(
       onSnapshot(
         doc(db, 'users_public', uid),
         (snap) => {
+          if (!statusReady) {
+            statusReady = true;
+            return;
+          }
           if (snap.exists()) {
             const d = snap.data();
             handlers.onUserStatusChanged?.({

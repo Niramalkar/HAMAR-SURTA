@@ -39,9 +39,31 @@ export const QrPhotoModal: React.FC<QrPhotoModalProps> = ({ post, onClose }) => 
 
   const handleCopy = async () => {
     if (!shareUrl) return;
-    await navigator.clipboard?.writeText(shareUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      } else {
+        throw new Error('clipboard_unavailable');
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = shareUrl;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      } catch {
+        setError('लिंक कॉपी नहीं हो सका। कृपया मैन्युअली कॉपी करें।');
+      }
+    }
   };
 
   const handleDownloadQrPhotoCard = async () => {

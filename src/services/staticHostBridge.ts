@@ -183,13 +183,22 @@ async function verifyPassword(password: string, salt: string, expectedHash: stri
 }
 
 function encodeToken(payload: StaticSessionPayload): string {
-  const raw = JSON.stringify(payload);
-  return btoa(unescape(encodeURIComponent(raw)));
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let binary = '';
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
 }
 
 function decodeToken(token: string): StaticSessionPayload | null {
   try {
-    const raw = decodeURIComponent(escape(atob(token)));
+    const binary = atob(token);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const raw = new TextDecoder().decode(bytes);
     const parsed = JSON.parse(raw) as Partial<StaticSessionPayload>;
     if (!parsed.uid || !parsed.role || !parsed.exp || Date.now() > parsed.exp) return null;
     return {
@@ -1158,6 +1167,13 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     }
 
     if (subRoute === 'comments' && subId && method === 'DELETE') {
+      const targetComment = post.comments.find((c) => c.id === subId);
+      if (!targetComment) {
+        return jsonResponse({ error: 'कमेंट नहीं मिला।' }, 404);
+      }
+      if (user.role !== 'admitter' && targetComment.authorId !== user.uid && post.authorId !== user.uid) {
+        return jsonResponse({ error: 'कमेंट हटाने की अनुमति नहीं है।' }, 403);
+      }
       post.comments = post.comments.filter((c) => c.id !== subId);
       saveStore(store);
       return jsonResponse({ ok: true, commentsCount: post.comments.length });
@@ -1264,11 +1280,15 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     const { user, err } = requireCaller();
     if (err || !user) return err!;
     const body = await parseRequestJson(init);
+    const title = String(body.title || '').trim().slice(0, 80);
+    if (!title) {
+      return jsonResponse({ error: 'प्लेलिस्ट का नाम आवश्यक है।' }, 400);
+    }
     const playlist: PlaylistItem = {
       id: makeId('pl'),
       ownerId: user.uid,
       ownerName: user.displayName,
-      title: String(body.title || '').trim().slice(0, 80),
+      title,
       category: 'छत्तीसगढ़ी संगीत',
       description: String(body.description || '').trim().slice(0, 300),
       createdAtMs: Date.now(),
@@ -1282,15 +1302,27 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     const { user, err } = requireCaller();
     if (err || !user) return err!;
     const body = await parseRequestJson(init);
+    const title = String(body.title || '').trim().slice(0, 120);
+    const url = String(body.url || '').trim().slice(0, 1000);
+    let isSafeUrl = false;
+    try {
+      const parsed = new URL(url);
+      isSafeUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      isSafeUrl = false;
+    }
+    if (!title || !isSafeUrl) {
+      return jsonResponse({ error: 'कृपया मान्य शीर्षक और http/https लिंक दर्ज करें।' }, 400);
+    }
     const link: LinkMemoryItem = {
       id: makeId('lnk'),
       ownerId: user.uid,
       ownerName: user.displayName,
       ownerAvatar: user.avatarUrl,
-      title: String(body.title || '').trim().slice(0, 120),
-      url: String(body.url || '').trim(),
-      category: String(body.category || 'यादगार लिंक').trim(),
-      description: String(body.description || '').trim(),
+      title,
+      url,
+      category: String(body.category || 'यादगार लिंक').trim().slice(0, 60),
+      description: String(body.description || '').trim().slice(0, 400),
       status: user.role === 'admitter' ? 'active' : 'pending_approval',
       createdAtMs: Date.now(),
     };
@@ -1361,7 +1393,7 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     const { user, err } = requireCaller();
     if (err || !user) return err!;
     const target = store.users.find((u) => u.uid === followMatch[1]);
-    if (!target) return jsonResponse({ error: 'अमान्य यूजर।' }, 400);
+    if (!target || target.uid === user.uid) return jsonResponse({ error: 'अमान्य यूजर।' }, 400);
     const idx = store.follows.findIndex((f) => f.followerId === user.uid && f.targetId === target.uid);
     if (idx >= 0) {
       store.follows.splice(idx, 1);
@@ -1401,7 +1433,15 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
       return jsonResponse({ ok: true });
     }
     const target = store.users.find((u) => u.uid === otherUid);
-    if (!target) return jsonResponse({ error: 'यूजर नहीं मिला।' }, 404);
+    if (!target || target.uid === user.uid) return jsonResponse({ error: 'अमान्य यूजर।' }, 400);
+    const existing = store.friendRequests.find(
+      (r) =>
+        (r.fromUid === user.uid && r.toUid === target.uid) ||
+        (r.fromUid === target.uid && r.toUid === user.uid)
+    );
+    if (existing) {
+      return jsonResponse({ ok: true, request: existing });
+    }
     store.friendRequests.push({
       fromUid: user.uid,
       toUid: target.uid,
@@ -1431,13 +1471,18 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     const { user, err } = requireCaller();
     if (err || !user) return err!;
     const body = await parseRequestJson(init);
+    const targetId = String(body.targetId || '').trim().slice(0, 128);
+    const reason = String(body.reason || '').trim().slice(0, 300);
+    if (!targetId || !reason) {
+      return jsonResponse({ error: 'रिपोर्ट का कारण लिखें।' }, 400);
+    }
     store.reports.unshift({
       id: makeId('rep'),
       reporterId: user.uid,
       reporterName: user.displayName,
       targetType: body.targetType === 'user' ? 'user' : 'post',
-      targetId: String(body.targetId || ''),
-      reason: String(body.reason || '').slice(0, 300),
+      targetId,
+      reason,
       status: 'open',
       createdAtMs: Date.now(),
       updatedAtMs: Date.now(),

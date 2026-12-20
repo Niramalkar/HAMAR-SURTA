@@ -6,6 +6,7 @@ import {
   formatHindiDateTime,
 } from '../services/api';
 import { FIELD_LIMITS, type PostComment, type PostItem, type UserPublic } from '../types';
+import { inferSafeExtension } from '../utils/cloudMedia';
 import { ResolvedImg, ResolvedVideo } from './ResolvedMedia';
 import {
   Heart,
@@ -176,8 +177,10 @@ export const PostCard: React.FC<PostCardProps> = ({
   const handleDownload = async () => {
     if (!post.mediaUrl) return;
     try {
-      const ext = post.mediaType === 'video' ? 'mp4' : post.mediaType === 'audio' ? 'mp3' : 'jpg';
-      await downloadProtectedFile(post.mediaUrl, `hamar-surta-${post.id}.${ext}`);
+      const fallbackExt = post.mediaType === 'video' ? '.mp4' : post.mediaType === 'audio' ? '.mp3' : '.jpg';
+      const rawExt = inferSafeExtension(post.mediaUrl);
+      const safeExt = rawExt && rawExt !== '.bin' ? rawExt : fallbackExt;
+      await downloadProtectedFile(post.mediaUrl, `hamar-surta-${post.id}${safeExt}`);
       setFeedbackMsg('डाउनलोड शुरू हो गया!');
       setTimeout(() => setFeedbackMsg(''), 2500);
     } catch (err) {

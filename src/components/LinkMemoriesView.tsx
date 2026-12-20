@@ -223,15 +223,19 @@ export const LinkMemoriesView: React.FC<LinkMemoriesViewProps> = ({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                <a
-                  href={item.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  लिंक खोलें
-                </a>
+                {/^https?:\/\//i.test(item.url) ? (
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    लिंक खोलें
+                  </a>
+                ) : (
+                  <span className="text-xs text-red-500 font-medium">अमान्य लिंक</span>
+                )}
                 {isAdmin && (
                   <button
                     type="button"

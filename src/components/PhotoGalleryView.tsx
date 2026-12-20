@@ -17,6 +17,7 @@ import {
   validateNewGalleryPin,
 } from '../utils/galleryPin';
 import { NSS_ALBUM_NAME, mergeGalleryPosts } from '../utils/nssGallerySeed';
+import { inferSafeExtension } from '../utils/cloudMedia';
 import {
   Camera,
   Download,
@@ -437,12 +438,11 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
                     {canDownload && (
                       <button
                         type="button"
-                        onClick={() =>
-                          downloadProtectedFile(
-                            item.mediaUrl,
-                            `hamar-surta-${item.id}.${isVideo ? 'mp4' : 'jpg'}`
-                          )
-                        }
+                        onClick={() => {
+                          const rawExt = inferSafeExtension(item.mediaUrl);
+                          const safeExt = rawExt && rawExt !== '.bin' ? rawExt : isVideo ? '.mp4' : '.jpg';
+                          downloadProtectedFile(item.mediaUrl, `hamar-surta-${item.id}${safeExt}`);
+                        }}
                         aria-label={isVideo ? 'वीडियो डाउनलोड करें' : 'फ़ोटो डाउनलोड करें'}
                         className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
                       >
