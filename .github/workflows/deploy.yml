@@ -32,6 +32,7 @@ jobs:
           node-version: 22
 
       - name: Configure GitHub Pages
+        id: pages
         uses: actions/configure-pages@v5
         with:
           enablement: true
@@ -47,18 +48,22 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
-      - name: Verify Pages entry files
+      - name: Verify Pages entry files and assets
         run: |
           test -f dist/index.html || { echo "ERROR: dist/index.html missing!"; exit 1; }
           test -d dist/assets || { echo "ERROR: dist/assets missing!"; exit 1; }
+          test -d dist/assets/aistudio || { echo "ERROR: dist/assets/aistudio missing!"; exit 1; }
           test -d dist/src/assets || { echo "ERROR: dist/src/assets missing!"; exit 1; }
+          test -f dist/favicon.ico || cp favicon.ico dist/favicon.ico
           test -f dist/404.html || cp dist/index.html dist/404.html
           touch dist/.nojekyll
+          echo "NSS gallery photo count: $(ls -1 dist/assets/aistudio | wc -l)"
+          echo "Cultural image count: $(ls -1 dist/src/assets/images 2>/dev/null | wc -l)"
           echo "Verified dist/ contents:"
           ls -la dist
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v4
+        uses: actions/upload-pages-artifact@v3
         with:
           name: github-pages
           path: ./dist
