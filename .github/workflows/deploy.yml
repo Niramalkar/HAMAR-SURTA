@@ -12,6 +12,8 @@ permissions:
   pages: write
   id-token: write
 
+# Never cancel an active GitHub Pages deployment mid-flight.
+# Prevents "Unable to cancel deployment as it's finished" / "Canceling Pages deployment failed".
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -19,11 +21,12 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -55,14 +58,16 @@ jobs:
           ls -la dist
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v4
         with:
           name: github-pages
           path: ./dist
+          retention-days: 1
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -72,3 +77,5 @@ jobs:
         uses: actions/deploy-pages@v4
         with:
           artifact_name: github-pages
+          timeout: 600000
+          error_count: 10
