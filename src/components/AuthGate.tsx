@@ -134,7 +134,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         setAdmitterAvatar(res.admitterAvatar || '');
       })
       .catch(() => {
-        setAdmitterClaimed(true);
+        setAdmitterClaimed(isStaticHostMode() ? false : true);
       });
   }, []);
 
@@ -339,8 +339,24 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const handleAdmitterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     clearFeedback();
-    if (!admitterMobile.trim() || admitterPassword.length < 6) {
-      setError('कृपया एडमिटर मोबाइल नंबर और कम से कम 6 अक्षरों का पासवर्ड दर्ज करें।');
+    const cleanId = admitterMobile.trim();
+    if (!cleanId || admitterPassword.length < 6) {
+      setError('कृपया एडमिटर ईमेल या मोबाइल नंबर और कम से कम 6 अक्षरों का पासवर्ड दर्ज करें।');
+      return;
+    }
+
+    // Automatically route email logins to shared Firebase Cloud Auth (grants Admitter role for gangberrt@gmail.com / admins)
+    if (isEmailIdentifier(cleanId)) {
+      setCloudLoading(true);
+      try {
+        const user = await signInWithEmailCloud(cleanId, admitterPassword);
+        setPendingVerifyEmail('');
+        onAuthenticated(user);
+      } catch (err) {
+        applyFirebaseError(err, cleanId.toLowerCase());
+      } finally {
+        setCloudLoading(false);
+      }
       return;
     }
 
@@ -350,7 +366,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       const res = await apiFetch<{ token: string; user: UserPublic }>(endpoint, {
         method: 'POST',
         body: JSON.stringify({
-          mobile: admitterMobile.trim(),
+          mobile: cleanId,
           password: admitterPassword,
           displayName: admitterDisplayName.trim(),
         }),
@@ -358,7 +374,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setAuthToken(res.token);
       onAuthenticated(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'एडमिटर लॉगिन असफल रहा।');
+      const msg = err instanceof Error ? err.message : 'एडमिटर लॉगिन असफल रहा।';
+      if (msg.includes('Claim')) {
+        setAdmitterClaimed(false);
+      }
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -1055,93 +1075,130 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               </form>
             )}
 
-            {/* TAB 3: ADMITTER LOGIN (MOBILE NUMBER + PASSWORD, NO EMAIL!) */}
+            {/* TAB 3: ADMITTER LOGIN (FIREBASE CLOUD ADMIN + LOCAL MOBILE FALLBACK) */}
             {mode === 'admitter' && (
-              <form onSubmit={handleAdmitterSubmit} className="space-y-3.5">
-                <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60">
-                  <div className="w-12 h-12 rounded-full overflow-hidden bg-amber-200 dark:bg-amber-900 shrink-0 flex items-center justify-center font-bold text-[#D95D24]">
-                    {admitterAvatar ? (
-                      <ResolvedImg src={admitterAvatar} alt={admitterNameHint} className="w-full h-full object-cover" />
-                    ) : (
-                      <ShieldCheck className="w-6 h-6" />
-                    )}
+              <div className="space-y-3.5">
+                {/* Primary Cloud Admitter Access (works identically on Preview & GitHub Pages) */}
+                <div className="p-3.5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-[#146C53]/12 text-[#146C53] dark:text-emerald-400 flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">
+                        क्लाउड एडमिटर लॉगिन (GitHub Pages व Preview के लिए)
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                        GitHub Pages पर एडमिटर पैनल खोलने के लिए अपने एडमिटर Google/ईमेल खाते से लॉगिन करें।
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-amber-950 dark:text-amber-200 truncate">
-                      {admitterClaimed === false
-                        ? 'प्रथम बार एडमिटर सेटअप व लॉगिन'
-                        : `${admitterNameHint} — एडमिटर प्रवेश`}
-                    </p>
-                    <p className="text-xs text-amber-800 dark:text-amber-300">
-                      {admitterClaimed === false
-                        ? 'अपना मोबाइल नंबर और पासवर्ड सेट करके एडमिटर पैनल सक्रिय करें।'
-                        : 'मोबाइल नंबर और पासवर्ड से एडमिटर नियंत्रण केंद्र खोलें।'}
-                    </p>
-                  </div>
-                </div>
-
-                {admitterClaimed === false && (
-                  <div className="relative">
-                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                    <input
-                      type="text"
-                      value={admitterDisplayName}
-                      onChange={(e) => setAdmitterDisplayName(e.target.value)}
-                      placeholder="एडमिटर का नाम"
-                      maxLength={80}
-                      className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm"
-                    />
-                  </div>
-                )}
-
-                <div className="relative">
-                  <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                  <input
-                    type="tel"
-                    value={admitterMobile}
-                    onChange={(e) => setAdmitterMobile(e.target.value)}
-                    placeholder="एडमिटर मोबाइल नंबर"
-                    required
-                    className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#D95D24]"
-                  />
-                </div>
-
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                  <input
-                    type={showAdmitterPassword ? 'text' : 'password'}
-                    value={admitterPassword}
-                    onChange={(e) => setAdmitterPassword(e.target.value)}
-                    placeholder="एडमिटर पासवर्ड"
-                    autoComplete="current-password"
-                    required
-                    className="w-full min-h-[44px] pl-10 pr-11 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#D95D24]"
-                  />
                   <button
                     type="button"
-                    onClick={() => setShowAdmitterPassword((v) => !v)}
-                    aria-label={showAdmitterPassword ? 'पासवर्ड छुपाएं' : 'पासवर्ड दिखाएं'}
-                    className="absolute right-2 top-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                    onClick={handleGoogleCloudLogin}
+                    disabled={cloudLoading || loading}
+                    className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#146C53] text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60"
                   >
-                    {showAdmitterPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    <Cloud className="w-4 h-4 shrink-0" />
+                    <span>
+                      {cloudLoading
+                        ? 'एडमिटर क्लाउड से जुड़ रहा है...'
+                        : 'Google से एडमिटर लॉगिन करें'}
+                    </span>
                   </button>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={loading || admitterClaimed === null}
-                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#D95D24] via-[#E87A2B] to-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60"
-                >
-                  <span>
-                    {loading
-                      ? 'प्रवेश हो रहा है...'
-                      : admitterClaimed === false
-                        ? 'एडमिटर पासवर्ड सेट करें व लॉगिन करें'
-                        : 'एडमिटर पैनल खोलें'}
-                  </span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
+                <form onSubmit={handleAdmitterSubmit} className="space-y-3">
+                  <div className="flex items-center gap-3 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60">
+                    <div className="w-11 h-11 rounded-full overflow-hidden bg-amber-200 dark:bg-amber-900 shrink-0 flex items-center justify-center font-bold text-[#D95D24]">
+                      {admitterAvatar ? (
+                        <ResolvedImg src={admitterAvatar} alt={admitterNameHint} className="w-full h-full object-cover" />
+                      ) : (
+                        <ShieldCheck className="w-5 h-5" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-amber-950 dark:text-amber-200 truncate">
+                        {admitterClaimed === false
+                          ? staticHost
+                            ? 'लोकल ब्राउज़र एडमिटर सेटअप (ऑफलाइन मोड)'
+                            : 'प्रथम बार एडमिटर सेटअप व लॉगिन'
+                          : `${admitterNameHint} — एडमिटर प्रवेश`}
+                      </p>
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-snug">
+                        {admitterClaimed === false
+                          ? staticHost
+                            ? 'यहाँ लोकल मोबाइल व पासवर्ड केवल इसी ब्राउज़र के लिए सेट होगा — सभी जगह के डेटा के लिए ऊपर Google से लॉगिन करें।'
+                            : 'अपना मोबाइल नंबर और पासवर्ड सेट करके एडमिटर पैनल सक्रिय करें।'
+                          : 'एडमिटर ईमेल (क्लाउड) या मोबाइल नंबर और पासवर्ड से प्रवेश करें।'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {admitterClaimed === false && (
+                    <div className="relative">
+                      <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                      <input
+                        type="text"
+                        value={admitterDisplayName}
+                        onChange={(e) => setAdmitterDisplayName(e.target.value)}
+                        placeholder="एडमिटर का नाम"
+                        maxLength={80}
+                        className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm"
+                      />
+                    </div>
+                  )}
+
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                      type="text"
+                      value={admitterMobile}
+                      onChange={(e) => setAdmitterMobile(e.target.value)}
+                      placeholder="एडमिटर मोबाइल नंबर या ईमेल"
+                      autoComplete="username"
+                      required
+                      className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#D95D24]"
+                    />
+                  </div>
+
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                      type={showAdmitterPassword ? 'text' : 'password'}
+                      value={admitterPassword}
+                      onChange={(e) => setAdmitterPassword(e.target.value)}
+                      placeholder="एडमिटर पासवर्ड"
+                      autoComplete="current-password"
+                      required
+                      className="w-full min-h-[44px] pl-10 pr-11 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#D95D24]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdmitterPassword((v) => !v)}
+                      aria-label={showAdmitterPassword ? 'पासवर्ड छुपाएं' : 'पासवर्ड दिखाएं'}
+                      className="absolute right-2 top-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                    >
+                      {showAdmitterPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading || cloudLoading || admitterClaimed === null}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#D95D24] via-[#E87A2B] to-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60"
+                  >
+                    <span>
+                      {loading || cloudLoading
+                        ? 'प्रवेश हो रहा है...'
+                        : admitterClaimed === false
+                          ? 'लोकल एडमिटर पासवर्ड सेट करें व लॉगिन करें'
+                          : 'एडमिटर पैनल खोलें'}
+                    </span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </form>
+              </div>
             )}
           </div>
         </section>

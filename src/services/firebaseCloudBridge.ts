@@ -991,6 +991,14 @@ export async function handleFirebaseCloudFetch(
       return jsonResponse({ appSettings });
     }
 
+    if (pathname === '/api/auth/admitter-status' && method === 'GET') {
+      return jsonResponse({
+        claimed: true,
+        admitterName: 'हमर सुरता एडमिटर',
+        admitterAvatar: '',
+      });
+    }
+
     const qrPhotoMatch = pathname.match(/^\/api\/qr-photo\/([^/]+)$/);
     if (qrPhotoMatch && method === 'GET') {
       const postId = decodeURIComponent(qrPhotoMatch[1]);

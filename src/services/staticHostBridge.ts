@@ -734,7 +734,14 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
 
   if (pathname === '/api/auth/admitter-login' && method === 'POST') {
     const body = await parseRequestJson(init);
-    const mobile = normalizeMobile(String(body.mobile || ''));
+    const rawMobile = String(body.mobile || '').trim();
+    if (isEmailIdentifier(rawMobile)) {
+      return jsonResponse(
+        { error: 'एडमिटर ईमेल से लॉगिन करने के लिए ऊपर "Google से एडमिटर लॉगिन करें" या Firebase क्लाउड लॉगिन का उपयोग करें।' },
+        400
+      );
+    }
+    const mobile = normalizeMobile(rawMobile);
     const password = String(body.password || '');
     if (!store.admitterAuth?.passwordHash) {
       return jsonResponse({ error: 'कृपया पहले एडमिटर पासवर्ड सेट (Claim) करें।' }, 400);
@@ -742,7 +749,13 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     const mobileOk = !store.admitterAuth.mobile || mobilesMatch(store.admitterAuth.mobile, mobile);
     const valid = mobileOk && (await verifyPassword(password, store.admitterAuth.passwordSalt, store.admitterAuth.passwordHash));
     if (!valid) {
-      return jsonResponse({ error: 'मोबाइल नंबर या पासवर्ड गलत है।' }, 401);
+      return jsonResponse(
+        {
+          error:
+            'लोकल मोबाइल नंबर या पासवर्ड गलत है। AI Studio Preview का पासवर्ड GitHub Pages के लोकल ब्राउज़र में नहीं आता — GitHub Pages पर एडमिटर पैनल खोलने के लिए ऊपर "Google से एडमिटर लॉगिन करें" दबाएं।',
+        },
+        401
+      );
     }
     const admitter = store.users.find((u) => u.uid === ADMITTER_UID)!;
     admitter.mobile = mobile;
