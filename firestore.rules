@@ -337,8 +337,8 @@ service cloud.firestore {
         data.ownerId is string && isValidId(data.ownerId) &&
         data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100 &&
         data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 140 &&
-        data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 16777216 &&
-        data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 60 &&
+        data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 52428800 &&
+        data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 180 &&
         data.isPrivate is bool &&
         data.privateMediaId is string && data.privateMediaId.size() <= 128 &&
         isValidStringList(data.allowedViewerUids, 25) &&
@@ -350,7 +350,7 @@ service cloud.firestore {
       return data.keys().hasAll(['index', 'data', 'ownerId', 'createdAt']) &&
         data.keys().hasOnly(['index', 'data', 'ownerId', 'createdAt']) &&
         chunkId.matches('^[0-9]+$') &&
-        data.index is int && data.index >= 0 && data.index < 60 &&
+        data.index is int && data.index >= 0 && data.index < 180 &&
         data.data is string && data.data.size() <= 450000 &&
         data.ownerId is string && isValidId(data.ownerId) &&
         data.createdAt is timestamp;

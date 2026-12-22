@@ -259,7 +259,7 @@ export const GalleryQuickUploadModal: React.FC<GalleryQuickUploadModalProps> = (
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
             {isFirebaseCloudMode()
-              ? 'स्थायी क्लाउड बचत: 15 MB तक की फ़ोटो व वीडियो Firebase डेटाबेस में हमेशा के लिए सेव होती हैं और हर फ़ोन व GitHub लिंक पर दिखती हैं।'
+              ? 'स्थायी क्लाउड बचत: 50 MB तक की फ़ोटो व वीडियो Firebase डेटाबेस में हमेशा के लिए सेव होती हैं और हर फ़ोन व GitHub लिंक पर दिखती हैं।'
               : isStaticHostMode()
                 ? 'लोकल ब्राउज़र बचत: सभी फ़ोन पर दिखाने के लिए Google से क्लाउड लॉगिन करें।'
                 : 'सर्वर स्टोरेज बचत: सभी फ़ोन व GitHub लिंक पर हमेशा के लिए सेव रखने के लिए Google से क्लाउड लॉगिन करें।'}

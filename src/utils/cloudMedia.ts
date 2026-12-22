@@ -1,5 +1,5 @@
-export const MAX_CLOUD_MEDIA_BYTES = 15 * 1024 * 1024;
-export const MAX_CLOUD_CHUNKS = 55;
+export const MAX_CLOUD_MEDIA_BYTES = 50 * 1024 * 1024;
+export const MAX_CLOUD_CHUNKS = 180;
 // Divisible by 3 so base64 encoding has no mid-stream padding and stays strictly < 450 KB per Firestore doc
 export const CLOUD_CHUNK_RAW_BYTES = 307200;
 

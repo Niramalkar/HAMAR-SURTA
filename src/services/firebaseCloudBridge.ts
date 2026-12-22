@@ -2489,7 +2489,7 @@ async function uploadChunkedCloudMediaInternal(
 
   if (optimized.blob.size > MAX_CLOUD_MEDIA_BYTES) {
     throw new Error(
-      'क्लाउड डेटाबेस अपलोड की अधिकतम सीमा 15 MB है। कृपया 15 MB से छोटी फ़ाइल चुनें या बड़ी फ़िल्म/ऑडियो के लिए पब्लिक URL लिंक जोड़ें।'
+      'क्लाउड डेटाबेस अपलोड की अधिकतम सीमा 50 MB है। कृपया 50 MB से छोटी फ़ाइल चुनें या बड़ी फ़िल्म/ऑडियो के लिए पब्लिक URL लिंक जोड़ें।'
     );
   }
 

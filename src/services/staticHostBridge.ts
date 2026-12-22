@@ -1723,7 +1723,7 @@ export async function staticUploadMedia(
 
   if (optimized.blob.size > MAX_CLOUD_MEDIA_BYTES) {
     throw new Error(
-      'ऑफलाइन/स्टैटिक मोड में अधिकतम 15 MB तक की फ़ाइल सहेजी जा सकती है। बड़ी फ़ाइलों के लिए पब्लिक URL लिंक का उपयोग करें।'
+      'ऑफलाइन/स्टैटिक मोड में अधिकतम 50 MB तक की फ़ाइल सहेजी जा सकती है। बड़ी फ़ाइलों के लिए पब्लिक URL लिंक का उपयोग करें।'
     );
   }
 
@@ -1766,7 +1766,7 @@ export async function staticUploadPrivateMedia(
   });
   if (optimized.blob.size > MAX_CLOUD_MEDIA_BYTES) {
     throw new Error(
-      'ऑफलाइन मोड में 15 MB से बड़ी निजी फ़ाइल सहेजी नहीं जा सकती। कृपया छोटी फ़ाइल चुनें।'
+      'ऑफलाइन मोड में 50 MB से बड़ी निजी फ़ाइल सहेजी नहीं जा सकती। कृपया छोटी फ़ाइल चुनें।'
     );
   }
 

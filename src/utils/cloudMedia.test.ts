@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CLOUD_CHUNK_RAW_BYTES,
+  MAX_CLOUD_CHUNKS,
+  MAX_CLOUD_MEDIA_BYTES,
   bytesToBase64,
   base64ToBytes,
   formatCloudErrorMessage,
@@ -109,4 +111,11 @@ test('formatCloudErrorMessage translates raw Firestore JSON errors into readable
     formatCloudErrorMessage('यह फ़ोटो उपलब्ध नहीं है।'),
     'यह फ़ोटो उपलब्ध नहीं है।'
   );
+});
+
+test('50 MB cloud media limit fits within MAX_CLOUD_CHUNKS and Firestore chunk bounds', () => {
+  assert.equal(MAX_CLOUD_MEDIA_BYTES, 50 * 1024 * 1024);
+  const maxChunksNeeded = Math.ceil(MAX_CLOUD_MEDIA_BYTES / CLOUD_CHUNK_RAW_BYTES);
+  assert.ok(maxChunksNeeded <= MAX_CLOUD_CHUNKS);
+  assert.ok(MAX_CLOUD_CHUNKS <= 180);
 });
