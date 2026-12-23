@@ -403,23 +403,6 @@ export const MediaActionsMenu: React.FC<MediaActionsMenuProps> = ({
             <span>{isVideo ? 'वीडियो की जानकारी' : 'मीडिया जानकारी'}</span>
           </button>
 
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              if (!currentProfile) {
-                onRequireAuth?.();
-                return;
-              }
-              setShowReportModal(true);
-            }}
-            className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-semibold flex items-center gap-2.5 hover:bg-amber-50 dark:hover:bg-amber-950/30 text-amber-700 dark:text-amber-400"
-          >
-            <Flag className="w-4 h-4 shrink-0" />
-            <span>रिपोर्ट करें</span>
-          </button>
-
           {allowedToEdit && (
             <button
               type="button"
@@ -436,23 +419,37 @@ export const MediaActionsMenu: React.FC<MediaActionsMenuProps> = ({
           )}
 
           {allowedToDelete && (
-            <>
-              <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="menu-delete-action"
-                onClick={() => {
-                  setOpen(false);
-                  setShowDeleteConfirm(true);
-                }}
-                className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-semibold flex items-center gap-2.5 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-              >
-                <Trash2 className="w-4 h-4 shrink-0" />
-                <span>डिलीट करें</span>
-              </button>
-            </>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="menu-delete-action"
+              onClick={() => {
+                setOpen(false);
+                setShowDeleteConfirm(true);
+              }}
+              className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-semibold flex items-center gap-2.5 text-slate-700 dark:text-slate-200 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400"
+            >
+              <Trash2 className="w-4 h-4 shrink-0 text-slate-500" />
+              <span>डिलीट करें</span>
+            </button>
           )}
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              if (!currentProfile) {
+                onRequireAuth?.();
+                return;
+              }
+              setShowReportModal(true);
+            }}
+            className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-semibold flex items-center gap-2.5 hover:bg-amber-50 dark:hover:bg-amber-950/30 text-amber-700 dark:text-amber-400"
+          >
+            <Flag className="w-4 h-4 shrink-0" />
+            <span>रिपोर्ट करें</span>
+          </button>
         </div>
       )}
 

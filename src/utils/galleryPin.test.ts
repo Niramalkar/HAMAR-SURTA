@@ -98,3 +98,30 @@ test('mergeGalleryPosts combines server posts and NSS seeds without duplicates a
   assert.equal(merged.find((p) => p.id === 'nss_2026_01')?.likesCount, 7);
   assert.equal(merged.find((p) => p.id === 'nss_2026_50'), undefined);
 });
+
+test('mergeGalleryPosts hides all 50 bundled NSS seeds when hideBundledSeeds is true while preserving user uploads', () => {
+  const sample = buildNssGalleryPosts().slice(0, 1)[0];
+  const userPhoto = {
+    ...sample,
+    id: 'user_photo_999',
+    mediaUrl: 'hs-cloud://media_user_999.jpg',
+    createdAtMs: Date.now(),
+    updatedAtMs: Date.now(),
+  };
+  const userVideo = {
+    ...sample,
+    id: 'user_video_999',
+    mediaType: 'video' as const,
+    mediaUrl: 'hs-cloud://media_vid_999.mp4',
+    createdAtMs: Date.now() - 1000,
+    updatedAtMs: Date.now() - 1000,
+  };
+
+  const merged = mergeGalleryPosts([sample, userPhoto, userVideo], new Set(), true);
+  assert.equal(merged.length, 2);
+  assert.deepEqual(
+    merged.map((p) => p.id),
+    ['user_photo_999', 'user_video_999']
+  );
+});
+

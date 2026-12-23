@@ -337,6 +337,7 @@
         "allowMemberDownloads": { "type": "boolean" },
         "showCulturalMeter": { "type": "boolean" },
         "culturalMeterGoal": { "type": "number" },
+        "hideBundledSeeds": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedBy": { "type": "string", "maxLength": 80 }
       },

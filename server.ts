@@ -840,7 +840,7 @@ function loadStore(): StoreSchema {
       );
     }
 
-    if ((parsed.curatedSeedVersion || 0) < 2) {
+    if ((parsed.curatedSeedVersion || 0) < 2 && !parsed.appSettings.hideBundledSeeds) {
       const fresh = createInitialStore();
       const existingIds = new Set(parsed.posts.map((p) => p.id));
       for (const sp of fresh.posts) {
@@ -2721,6 +2721,43 @@ async function startServer() {
     broadcastLiveEvent('settings_updated', { appSettings: serialized });
     broadcastLiveEvent('feed_updated', { reason: 'settings_updated' });
     res.json({ appSettings: serialized });
+  });
+
+  app.post('/api/admitter/clear-gallery', requireAdmitter, (req: Request, res: Response) => {
+    const caller = (req as Request & { caller: StoredUser }).caller;
+    const includeTextPosts = Boolean(req.body?.includeTextPosts);
+    const includeStories = req.body?.includeStories !== false;
+    const beforePosts = store.posts.length;
+    store.posts = store.posts.filter((p) =>
+      includeTextPosts ? false : p.mediaType !== 'photo' && p.mediaType !== 'video' && p.mediaType !== 'audio'
+    );
+    const deletedPostsCount = beforePosts - store.posts.length;
+    let deletedStoriesCount = 0;
+    if (includeStories) {
+      deletedStoriesCount = store.stories.length;
+      store.stories = [];
+    }
+    store.appSettings = sanitizeAppSettingsPatch(
+      { hideBundledSeeds: true, updatedBy: caller.displayName },
+      store.appSettings
+    );
+    store.curatedSeedVersion = 2;
+    addSecurityLog({
+      actor: caller,
+      action: 'post_moderate',
+      targetLabel: 'गैलरी खाली की गई',
+      details: `${deletedPostsCount} पोस्ट व ${deletedStoriesCount} स्टोरी हटाई गईं`,
+    });
+    saveStore(store);
+    const serialized = serializeAppSettings(store.appSettings);
+    broadcastLiveEvent('settings_updated', { appSettings: serialized });
+    broadcastLiveEvent('feed_updated', { reason: 'gallery_cleared' });
+    res.json({
+      ok: true,
+      deletedPostsCount,
+      deletedStoriesCount,
+      appSettings: serialized,
+    });
   });
 
   app.post(

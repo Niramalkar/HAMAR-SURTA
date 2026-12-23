@@ -1592,6 +1592,52 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
       return jsonResponse({ appSettings: store.appSettings });
     }
 
+    if (pathname === '/api/admitter/clear-gallery' && method === 'POST') {
+      const body = await parseRequestJson(init);
+      const includeTextPosts = Boolean(body.includeTextPosts);
+      const includeStories = body.includeStories !== false;
+      const toRemove = store.posts.filter(
+        (p) => includeTextPosts || p.mediaType === 'photo' || p.mediaType === 'video' || p.mediaType === 'audio'
+      );
+      const removeIds = new Set(toRemove.map((p) => p.id));
+      for (const p of toRemove) {
+        const mRef = parseVirtualMediaRef(p.mediaUrl);
+        if (mRef?.scheme === 'hs-local') void deleteLocalMediaBlob(mRef.mediaId);
+        const cRef = parseVirtualMediaRef(p.coverUrl);
+        if (cRef?.scheme === 'hs-local') void deleteLocalMediaBlob(cRef.mediaId);
+      }
+      store.posts = store.posts.filter((p) => !removeIds.has(p.id));
+      let deletedStoriesCount = 0;
+      if (includeStories) {
+        deletedStoriesCount = store.stories.length;
+        for (const s of store.stories) {
+          const sRef = parseVirtualMediaRef(s.mediaUrl);
+          if (sRef?.scheme === 'hs-local') void deleteLocalMediaBlob(sRef.mediaId);
+        }
+        store.stories = [];
+      }
+      store.appSettings = sanitizeAppSettingsPatch(
+        { hideBundledSeeds: true, updatedBy: caller.displayName },
+        store.appSettings
+      );
+      addSecurityLog(
+        store,
+        caller,
+        'post_moderate',
+        'गैलरी खाली की गई',
+        `${toRemove.length} पोस्ट व ${deletedStoriesCount} स्टोरी हटाई गईं`
+      );
+      saveStore(store);
+      emitStaticEvent('settings_updated', { appSettings: store.appSettings });
+      emitStaticEvent('feed_updated', { reason: 'gallery_cleared' });
+      return jsonResponse({
+        ok: true,
+        deletedPostsCount: toRemove.length,
+        deletedStoriesCount,
+        appSettings: store.appSettings,
+      });
+    }
+
     if (pathname === '/api/admitter/background-upload' && method === 'POST') {
       const form = init?.body as FormData | undefined;
       const file = form?.get('file');

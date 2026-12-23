@@ -53,6 +53,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   allowMemberDownloads: true,
   showCulturalMeter: true,
   culturalMeterGoal: 100,
+  hideBundledSeeds: false,
   updatedAtMs: 0,
   updatedBy: '',
 };
@@ -415,6 +416,10 @@ export function sanitizeAppSettingsPatch(
       500,
       Math.max(20, Number(patch.culturalMeterGoal ?? current.culturalMeterGoal) || 100)
     ),
+    hideBundledSeeds:
+      typeof patch.hideBundledSeeds === 'boolean'
+        ? patch.hideBundledSeeds
+        : Boolean(current.hideBundledSeeds),
     updatedAtMs: Date.now(),
     updatedBy: String(patch.updatedBy ?? current.updatedBy).slice(0, 80),
   };

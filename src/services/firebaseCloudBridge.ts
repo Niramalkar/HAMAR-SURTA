@@ -286,6 +286,7 @@ function serializeAppSettingsFromDoc(data?: Record<string, unknown>): AppSetting
     showCulturalMeter:
       typeof data.showCulturalMeter === 'boolean' ? data.showCulturalMeter : true,
     culturalMeterGoal: Number(data.culturalMeterGoal ?? DEFAULT_APP_SETTINGS.culturalMeterGoal),
+    hideBundledSeeds: Boolean(data.hideBundledSeeds),
     updatedAtMs: tsToMs(data.updatedAt, 0),
     updatedBy: String(data.updatedBy ?? ''),
   };
@@ -309,6 +310,7 @@ function buildFirestoreAppSettingsPayload(settings: AppSettings, updatedBy: stri
     allowMemberDownloads: Boolean(settings.allowMemberDownloads),
     showCulturalMeter: Boolean(settings.showCulturalMeter),
     culturalMeterGoal: Math.min(10000, Math.max(10, Math.round(settings.culturalMeterGoal))),
+    hideBundledSeeds: Boolean(settings.hideBundledSeeds),
     updatedAt: serverTimestamp(),
     updatedBy: updatedBy.slice(0, 80),
   };
@@ -400,6 +402,10 @@ async function checkIsAdminUser(firebaseUser: User): Promise<boolean> {
 
 async function seedCuratedCloudContentIfEmpty(adminUser: UserPublic) {
   try {
+    const settingsSnap = await getDoc(doc(db, 'app_settings', SETTINGS_DOC_ID));
+    if (settingsSnap.exists() && Boolean(settingsSnap.data()?.hideBundledSeeds)) {
+      return;
+    }
     const existingSnap = await getDocs(query(collection(db, 'posts'), limit(1)));
     if (!existingSnap.empty) return;
 
@@ -2345,6 +2351,70 @@ export async function handleFirebaseCloudFetch(
         }
         recordLocalSecurityLog(caller, 'settings_update', 'ऐप सेटिंग्स व बैकग्राउंड', `बैकग्राउंड: ${nextSettings.backgroundPreset}`);
         return jsonResponse({ appSettings: nextSettings });
+      }
+
+      if (pathname === '/api/admitter/clear-gallery' && method === 'POST') {
+        const body = await parseRequestJson(init);
+        const includeTextPosts = Boolean(body.includeTextPosts);
+        const includeStories = body.includeStories !== false;
+        const nextSettings = sanitizeAppSettingsPatch(
+          { hideBundledSeeds: true, updatedBy: caller.displayName },
+          appSettings
+        );
+        try {
+          await setDoc(
+            doc(db, 'app_settings', SETTINGS_DOC_ID),
+            buildFirestoreAppSettingsPayload(nextSettings, caller.displayName)
+          );
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `app_settings/${SETTINGS_DOC_ID}`);
+        }
+
+        let deletedPostsCount = 0;
+        let deletedStoriesCount = 0;
+        try {
+          const allPostsSnap = await getDocs(collection(db, 'posts'));
+          for (const pDoc of allPostsSnap.docs) {
+            const pData = pDoc.data();
+            const mType = String(pData.mediaType || '');
+            const shouldDelete =
+              includeTextPosts || mType === 'photo' || mType === 'video' || mType === 'audio';
+            if (!shouldDelete) continue;
+            await deleteDoc(pDoc.ref).catch(() => {});
+            await deleteCloudMediaByUrl(String(pData.mediaUrl || ''));
+            await deleteCloudMediaByUrl(String(pData.coverUrl || ''));
+            deletedPostsCount += 1;
+          }
+        } catch (error) {
+          handleFirestoreError(error, OperationType.DELETE, 'posts');
+        }
+
+        if (includeStories) {
+          try {
+            const storiesSnap = await getDocs(collection(db, 'stories'));
+            for (const sDoc of storiesSnap.docs) {
+              const sData = sDoc.data();
+              await deleteDoc(sDoc.ref).catch(() => {});
+              await deleteCloudMediaByUrl(String(sData.mediaUrl || ''));
+              deletedStoriesCount += 1;
+            }
+          } catch {
+            // Non-fatal story cleanup
+          }
+        }
+
+        recordLocalSecurityLog(
+          caller,
+          'post_moderate',
+          'गैलरी खाली की गई',
+          `${deletedPostsCount} पोस्ट व ${deletedStoriesCount} स्टोरी हटाई गईं`
+        );
+        return jsonResponse({
+          ok: true,
+          deletedPostsCount,
+          deletedStoriesCount,
+          appSettings: nextSettings,
+        });
       }
 
       if (pathname === '/api/admitter/approve-user' && method === 'POST') {

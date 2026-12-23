@@ -287,7 +287,7 @@ service cloud.firestore {
           'backgroundPreset', 'customBackgroundUrl', 'backgroundBlur', 'backgroundOverlayOpacity',
           'accentColor', 'maintenanceMode', 'maintenanceMessage', 'allowRegistrations',
           'requirePostApproval', 'allowMemberDownloads', 'showCulturalMeter', 'culturalMeterGoal',
-          'updatedAt', 'updatedBy'
+          'hideBundledSeeds', 'updatedAt', 'updatedBy'
         ]) &&
         data.appTagline is string && data.appTagline.size() <= 200 &&
         data.welcomeTitle is string && data.welcomeTitle.size() <= 200 &&
@@ -305,6 +305,7 @@ service cloud.firestore {
         data.allowMemberDownloads is bool &&
         data.showCulturalMeter is bool &&
         data.culturalMeterGoal is int && data.culturalMeterGoal >= 10 && data.culturalMeterGoal <= 10000 &&
+        (!('hideBundledSeeds' in data) || data.hideBundledSeeds is bool) &&
         data.updatedAt is timestamp &&
         data.updatedBy is string && data.updatedBy.size() <= 80;
     }

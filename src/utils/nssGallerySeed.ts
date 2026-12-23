@@ -120,24 +120,28 @@ export function buildNssGalleryPosts(
 
 export function mergeGalleryPosts(
   serverPosts: PostItem[],
-  hiddenIds?: ReadonlySet<string>
+  hiddenIds?: ReadonlySet<string>,
+  hideBundledSeeds = false
 ): PostItem[] {
   const seenIds = new Set<string>();
   const merged: PostItem[] = [];
 
   for (const post of serverPosts) {
     if (hiddenIds?.has(post.id)) continue;
+    if (hideBundledSeeds && post.id.startsWith('nss_2026_')) continue;
     if (post.status === 'removed') continue;
     if (seenIds.has(post.id)) continue;
     seenIds.add(post.id);
     merged.push(post);
   }
 
-  for (const seed of buildNssGalleryPosts()) {
-    if (hiddenIds?.has(seed.id)) continue;
-    if (seenIds.has(seed.id)) continue;
-    seenIds.add(seed.id);
-    merged.push(seed);
+  if (!hideBundledSeeds) {
+    for (const seed of buildNssGalleryPosts()) {
+      if (hiddenIds?.has(seed.id)) continue;
+      if (seenIds.has(seed.id)) continue;
+      seenIds.add(seed.id);
+      merged.push(seed);
+    }
   }
 
   return merged.sort((a, b) => b.createdAtMs - a.createdAtMs);

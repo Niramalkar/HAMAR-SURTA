@@ -2,12 +2,12 @@ import React, { useMemo, useState } from 'react';
 import { apiFetch } from '../services/api';
 import { FIELD_LIMITS, type PlaylistItem, type PostItem, type UserPublic } from '../types';
 import { ResolvedImg } from './ResolvedMedia';
+import { MediaActionsMenu } from './MediaActionsMenu';
 import {
   Music,
   Play,
   Pause,
   Volume2,
-  Share2,
   Plus,
   Search,
   ListMusic,
@@ -21,6 +21,8 @@ interface AudioSectionViewProps {
   playlists: PlaylistItem[];
   currentProfile: UserPublic | null;
   isAdmin?: boolean;
+  savedIds?: ReadonlySet<string>;
+  canDownload?: boolean;
   currentTrack: PostItem | null;
   isPlaying: boolean;
   volume: number;
@@ -32,6 +34,9 @@ interface AudioSectionViewProps {
   onSeek: (time: number) => void;
   onOpenAudioComposer: () => void;
   onPlaylistCreated: () => void;
+  onToggleSave?: (postId: string) => void;
+  onPostUpdated?: (updated: PostItem) => void;
+  onPostDeleted?: (postId: string, snapshot?: PostItem) => void;
   onRequireAuth?: () => void;
 }
 
@@ -40,6 +45,8 @@ export const AudioSectionView: React.FC<AudioSectionViewProps> = ({
   playlists,
   currentProfile,
   isAdmin = false,
+  savedIds,
+  canDownload = true,
   currentTrack,
   isPlaying,
   volume,
@@ -51,6 +58,9 @@ export const AudioSectionView: React.FC<AudioSectionViewProps> = ({
   onSeek,
   onOpenAudioComposer,
   onPlaylistCreated,
+  onToggleSave,
+  onPostUpdated,
+  onPostDeleted,
   onRequireAuth,
 }) => {
   const [selectedPlaylist, setSelectedPlaylist] = useState('सभी');
@@ -389,14 +399,29 @@ export const AudioSectionView: React.FC<AudioSectionViewProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleShareAudio(track)}
-                  aria-label="गाना शेयर करें"
-                  className="min-h-[40px] min-w-[40px] rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-400 shrink-0"
-                >
-                  <Share2 className="w-4 h-4" />
-                </button>
+                <div className="shrink-0">
+                  <MediaActionsMenu
+                    post={track}
+                    currentProfile={currentProfile}
+                    isAdmin={isAdmin}
+                    isSaved={Boolean(savedIds?.has(track.id))}
+                    onToggleSave={() => {
+                      onToggleSave?.(track.id);
+                      setShareToast(savedIds?.has(track.id) ? 'सेव से हटाया गया।' : 'गीत सेव हो गया!');
+                      setTimeout(() => setShareToast(''), 2500);
+                    }}
+                    onShare={() => void handleShareAudio(track)}
+                    onPostUpdated={onPostUpdated}
+                    onPostDeleted={(id) => onPostDeleted?.(id, track)}
+                    onRequireAuth={onRequireAuth}
+                    canDownload={canDownload}
+                    isVideo={false}
+                    onFeedback={(msg) => {
+                      setShareToast(msg);
+                      setTimeout(() => setShareToast(''), 2500);
+                    }}
+                  />
+                </div>
               </div>
             );
           })}

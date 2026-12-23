@@ -23,6 +23,7 @@ import { isNssGalleryPost } from './utils/nssGallerySeed';
 import { removeHiddenBundledId } from './utils/galleryPin';
 import {
   type MediaPreferences,
+  clearLocalTrashEntries,
   loadMediaPreferences,
   loadSavedPostIds,
   pushLocalTrashEntry,
@@ -290,6 +291,19 @@ function MainApp() {
 
   const handlePostUpdated = useCallback((updated: PostItem) => {
     setPosts((prev) => prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)));
+  }, []);
+
+  const handleGalleryCleared = useCallback((nextSettings: AppSettings, includeTextPosts: boolean) => {
+    setAppSettings(nextSettings);
+    setPosts((prev) =>
+      includeTextPosts
+        ? []
+        : prev.filter((p) => p.mediaType === 'text')
+    );
+    setStories([]);
+    setCurrentTrack(null);
+    setIsAudioPlaying(false);
+    clearLocalTrashEntries();
   }, []);
 
   const handlePostDeleted = useCallback(
@@ -1337,6 +1351,7 @@ function MainApp() {
               posts={activePosts}
               currentProfile={profile}
               isAdmin={isAdmin}
+              hideBundledSeeds={Boolean(appSettings.hideBundledSeeds)}
               canDownload={accessEval.canDownloadMedia}
               savedIds={savedIds}
               mediaPrefs={mediaPrefs}
@@ -1348,6 +1363,7 @@ function MainApp() {
               onPostDeleted={handlePostDeleted}
               onPostUpdated={handlePostUpdated}
               onGalleryUploaded={loadAllData}
+              onGalleryCleared={handleGalleryCleared}
               onOpenQr={(p) => setQrPost(p)}
             />
           )}
@@ -1358,6 +1374,7 @@ function MainApp() {
               currentProfile={profile}
               isAdmin={isAdmin}
               cloudOnly={true}
+              hideBundledSeeds={Boolean(appSettings.hideBundledSeeds)}
               canDownload={accessEval.canDownloadMedia}
               savedIds={savedIds}
               mediaPrefs={mediaPrefs}
@@ -1369,6 +1386,7 @@ function MainApp() {
               onPostDeleted={handlePostDeleted}
               onPostUpdated={handlePostUpdated}
               onGalleryUploaded={loadAllData}
+              onGalleryCleared={handleGalleryCleared}
               onOpenQr={(p) => setQrPost(p)}
             />
           )}
@@ -1397,10 +1415,12 @@ function MainApp() {
 
           {activeTab === 'audio' && (
             <AudioSectionView
-              posts={posts}
+              posts={activePosts}
               playlists={playlists}
               currentProfile={profile}
               isAdmin={isAdmin}
+              savedIds={savedIds}
+              canDownload={accessEval.canDownloadMedia}
               currentTrack={currentTrack}
               isPlaying={isAudioPlaying}
               volume={audioVolume}
@@ -1415,6 +1435,9 @@ function MainApp() {
               }}
               onOpenAudioComposer={() => openComposer('post', 'audio')}
               onPlaylistCreated={loadAllData}
+              onToggleSave={handleToggleSave}
+              onPostUpdated={handlePostUpdated}
+              onPostDeleted={handlePostDeleted}
             />
           )}
 
@@ -1513,6 +1536,7 @@ function MainApp() {
               onSettingsUpdated={(next) => setAppSettings(next)}
               onDataMutated={loadAllData}
               onOpenComposer={(type) => openComposer('post', type)}
+              onGalleryCleared={handleGalleryCleared}
             />
           )}
         </main>

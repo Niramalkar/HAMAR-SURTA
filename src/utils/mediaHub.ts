@@ -183,6 +183,10 @@ export function removeLocalTrashEntry(postId: string): LocalTrashEntry[] {
   return next;
 }
 
+export function clearLocalTrashEntries(): void {
+  safeStorageSet(LOCAL_TRASH_KEY, JSON.stringify([]));
+}
+
 export function canEditPost(
   post: Pick<PostItem, 'authorId' | 'id'>,
   currentProfile: Pick<UserPublic, 'uid' | 'role'> | null | undefined,

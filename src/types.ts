@@ -68,6 +68,7 @@ export interface AppSettings {
   allowMemberDownloads: boolean;
   showCulturalMeter: boolean;
   culturalMeterGoal: number;
+  hideBundledSeeds?: boolean;
   updatedAtMs: number;
   updatedBy: string;
 }

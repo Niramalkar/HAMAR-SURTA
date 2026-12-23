@@ -12,6 +12,7 @@ import {
   normalizePermissions,
 } from '../utils/accessControl';
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import type {
   AdmissionRequestItem,
   AppSettings,
@@ -57,6 +58,7 @@ interface AdminPanelViewProps {
   onSettingsUpdated: (settings: AppSettings) => void;
   onDataMutated: () => void;
   onOpenComposer?: (type: MediaType) => void;
+  onGalleryCleared?: (nextSettings: AppSettings, includeTextPosts: boolean) => void;
 }
 
 interface DashboardResponse {
@@ -107,6 +109,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   onSettingsUpdated,
   onDataMutated,
   onOpenComposer,
+  onGalleryCleared,
 }) => {
   const [tab, setTab] = useState<
     'overview' | 'admissions' | 'members' | 'moderation' | 'studio' | 'logs'
@@ -117,6 +120,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [pendingPosts, setPendingPosts] = useState<PostItem[]>([]);
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [pendingLinks, setPendingLinks] = useState<LinkMemoryItem[]>([]);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [securityLogs, setSecurityLogs] = useState<SecurityLogItem[]>([]);
   const [permDrafts, setPermDrafts] = useState<Record<string, UserPermissions>>({});
@@ -725,7 +729,52 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               >
                 सदस्य ब्लॉक / अनुमति प्रबंधित करें
               </button>
+              <button
+                type="button"
+                disabled={savingSettings}
+                onClick={() => setShowClearConfirm(true)}
+                className="min-h-[40px] px-4 rounded-xl border border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                एक क्लिक में गैलरी खाली करें
+              </button>
+              {settingsDraft.hideBundledSeeds && (
+                <button
+                  type="button"
+                  disabled={savingSettings}
+                  onClick={() => patchSettings({ hideBundledSeeds: false })}
+                  className="min-h-[40px] px-4 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200 text-xs font-semibold whitespace-nowrap"
+                >
+                  डिफ़ॉल्ट 50 NSS फ़ोटो वापस दिखाएं
+                </button>
+              )}
             </div>
+            {showClearConfirm && (
+              <ConfirmDeleteModal
+                title="पूरी गैलरी खाली करें?"
+                itemLabel="सभी फ़ोटो, वीडियो, गाना/ऑडियो, स्टोरी और डिफ़ॉल्ट 50 NSS फ़ोटो हट जाएंगे।"
+                isPermanent={true}
+                requireDoubleConfirm={false}
+                busy={savingSettings}
+                onCancel={() => setShowClearConfirm(false)}
+                onConfirm={async () => {
+                  const res = await apiFetch<{
+                    ok: boolean;
+                    deletedPostsCount: number;
+                    deletedStoriesCount: number;
+                    appSettings: AppSettings;
+                  }>('/api/admitter/clear-gallery', {
+                    method: 'POST',
+                    body: JSON.stringify({ includeTextPosts: false, includeStories: true }),
+                  });
+                  setShowClearConfirm(false);
+                  setSettingsDraft(res.appSettings);
+                  onSettingsUpdated(res.appSettings);
+                  onGalleryCleared?.(res.appSettings, false);
+                  onDataMutated();
+                }}
+              />
+            )}
           </div>
         </div>
       ) : tab === 'admissions' ? (

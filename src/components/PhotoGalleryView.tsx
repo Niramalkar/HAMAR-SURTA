@@ -6,7 +6,7 @@ import { GalleryQuickUploadModal } from './GalleryQuickUploadModal';
 import { PhotoLightboxModal } from './PhotoLightboxModal';
 import { ReelsViewerModal } from './ReelsViewerModal';
 import { MediaActionsMenu } from './MediaActionsMenu';
-import { downloadProtectedFile, formatBytes } from '../services/api';
+import { apiFetch, downloadProtectedFile, formatBytes } from '../services/api';
 import {
   DEFAULT_GALLERY_PIN,
   addHiddenBundledId,
@@ -33,6 +33,7 @@ import {
   Play,
   QrCode,
   Search,
+  Trash2,
   Upload,
   Video,
   X,
@@ -43,6 +44,7 @@ interface PhotoGalleryViewProps {
   currentProfile: UserPublic | null;
   isAdmin: boolean;
   cloudOnly?: boolean;
+  hideBundledSeeds?: boolean;
   savedIds: ReadonlySet<string>;
   mediaPrefs: MediaPreferences;
   onToggleSave: (postId: string) => void;
@@ -56,6 +58,7 @@ interface PhotoGalleryViewProps {
   onPostDeleted: (postId: string, postSnapshot?: PostItem) => void;
   onPostUpdated?: (updated: PostItem) => void;
   onGalleryUploaded?: () => void;
+  onGalleryCleared?: (nextSettings: import('../types').AppSettings, includeTextPosts: boolean) => void;
   onRequireAuth?: () => void;
   onOpenQr?: (post: PostItem) => void;
   canDownload?: boolean;
@@ -78,6 +81,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
   currentProfile,
   isAdmin,
   cloudOnly = false,
+  hideBundledSeeds = false,
   savedIds,
   mediaPrefs,
   onToggleSave,
@@ -88,6 +92,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
   onPostDeleted,
   onPostUpdated,
   onGalleryUploaded,
+  onGalleryCleared,
   onRequireAuth,
   onOpenQr,
   canDownload = true,
@@ -111,14 +116,19 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
   const [pinMsg, setPinMsg] = useState('');
   const [pinError, setPinError] = useState('');
 
+  // Admin one-click Clear Gallery modal state
+  const [showClearModal, setShowClearModal] = useState(false);
+  const [clearIncludeText, setClearIncludeText] = useState(false);
+  const [clearingGallery, setClearingGallery] = useState(false);
+
   const allGalleryItems = useMemo(() => {
-    const merged = mergeGalleryPosts(posts, hiddenSeedIds);
+    const merged = mergeGalleryPosts(posts, hiddenSeedIds, hideBundledSeeds);
     return merged.filter((p) => {
       if (p.mediaType !== 'photo' && p.mediaType !== 'video') return false;
       if (cloudOnly && p.mediaType === 'photo' && !p.isCloudGallery) return false;
       return true;
     });
-  }, [posts, hiddenSeedIds, cloudOnly]);
+  }, [posts, hiddenSeedIds, hideBundledSeeds, cloudOnly]);
 
   const counts = useMemo(() => {
     let photos = 0;
@@ -248,6 +258,32 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
     setShowQuickUpload(true);
   };
 
+  const handleConfirmClearGallery = async () => {
+    if (!isAdmin) return;
+    setClearingGallery(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        deletedPostsCount: number;
+        deletedStoriesCount: number;
+        appSettings: import('../types').AppSettings;
+      }>('/api/admitter/clear-gallery', {
+        method: 'POST',
+        body: JSON.stringify({
+          includeTextPosts: clearIncludeText,
+          includeStories: true,
+        }),
+      });
+      setShowClearModal(false);
+      onGalleryCleared?.(res.appSettings, clearIncludeText);
+      notify(`गैलरी पूरी तरह खाली हो गई (${res.deletedPostsCount} पोस्ट, ${res.deletedStoriesCount} स्टोरी हटाई गईं)। अब आपके नए अपलोड हमेशा सुरक्षित रहेंगे।`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'गैलरी खाली करने में समस्या आई।');
+    } finally {
+      setClearingGallery(false);
+    }
+  };
+
   if (!unlocked) {
     return (
       <div className="py-2 sm:py-4">
@@ -328,6 +364,20 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
             <Lock className="w-4 h-4 text-[#146C53]" />
             प्राइवेट गैलरी
           </button>
+          {isAdmin && (counts.total > 0 || !hideBundledSeeds) && (
+            <button
+              type="button"
+              data-testid="clear-gallery-btn"
+              onClick={() => {
+                setClearIncludeText(false);
+                setShowClearModal(true);
+              }}
+              className="hs-btn min-h-[44px] px-4 py-2 rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold flex items-center gap-2 hover:bg-red-100 dark:hover:bg-red-950/50 whitespace-nowrap"
+            >
+              <Trash2 className="w-4 h-4" />
+              एक क्लिक में खाली करें
+            </button>
+          )}
         </div>
       </div>
 
@@ -671,6 +721,75 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Admin One-Click Clear Gallery Modal */}
+      {showClearModal && isAdmin && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="पूरी गैलरी खाली करें"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !clearingGallery) setShowClearModal(false);
+          }}
+        >
+          <div className="hs-modal-pop bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Trash2 className="w-5 h-5 text-red-600" />
+                  पूरी गैलरी खाली करें?
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  सभी फ़ोटो, वीडियो, गाना/ऑडियो, स्टोरी और डिफ़ॉल्ट 50 NSS फ़ोटो एक क्लिक में हट जाएंगे।
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={clearingGallery}
+                onClick={() => setShowClearModal(false)}
+                className="hs-btn p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-200 leading-relaxed">
+              आपके यूजर अकाउंट, लॉगिन, PIN लॉक (`2026`) और ऐप सेटिंग्स पूरी तरह सुरक्षित रहेंगे। इसके बाद आप जो भी फ़ोटो, वीडियो या गाना अपलोड करेंगे, वह स्थायी रूप से सेव रहेगा।
+            </div>
+
+            <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={clearIncludeText}
+                onChange={(e) => setClearIncludeText(e.target.checked)}
+                className="rounded border-slate-300 accent-red-600"
+              />
+              <span>साथ में सभी टेक्स्ट / श्लोक पोस्ट भी हटाएं</span>
+            </label>
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={clearingGallery}
+                onClick={() => setShowClearModal(false)}
+                className="hs-btn flex-1 min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+              >
+                रद्द करें
+              </button>
+              <button
+                type="button"
+                disabled={clearingGallery}
+                data-testid="confirm-clear-gallery-btn"
+                onClick={handleConfirmClearGallery}
+                className="hs-btn flex-1 min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {clearingGallery ? 'खाली हो रहा है...' : 'हां, सब खाली करें'}
+              </button>
+            </div>
           </div>
         </div>
       )}
