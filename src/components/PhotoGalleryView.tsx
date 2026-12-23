@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type { PostItem, UserPublic } from '../types';
-import { PostCard } from './PostCard';
 import { ResolvedImg, ResolvedVideo } from './ResolvedMedia';
 import { GalleryPinLock } from './GalleryPinLock';
 import { GalleryQuickUploadModal } from './GalleryQuickUploadModal';
+import { PhotoLightboxModal } from './PhotoLightboxModal';
+import { ReelsViewerModal } from './ReelsViewerModal';
+import { MediaActionsMenu } from './MediaActionsMenu';
 import { downloadProtectedFile, formatBytes } from '../services/api';
 import {
   DEFAULT_GALLERY_PIN,
@@ -16,23 +18,24 @@ import {
   setGallerySessionUnlocked,
   validateNewGalleryPin,
 } from '../utils/galleryPin';
+import type { MediaPreferences } from '../utils/mediaHub';
 import { NSS_ALBUM_NAME, mergeGalleryPosts } from '../utils/nssGallerySeed';
 import { inferSafeExtension } from '../utils/cloudMedia';
 import {
-  Camera,
-  Download,
-  Search,
-  X,
-  Lock,
-  QrCode,
-  Cloud,
-  Upload,
-  Play,
-  KeyRound,
   AlertCircle,
+  Camera,
   CheckCircle2,
-  Video,
+  Cloud,
+  Download,
   Image as ImageIcon,
+  KeyRound,
+  Lock,
+  Play,
+  QrCode,
+  Search,
+  Upload,
+  Video,
+  X,
 } from 'lucide-react';
 
 interface PhotoGalleryViewProps {
@@ -40,10 +43,18 @@ interface PhotoGalleryViewProps {
   currentProfile: UserPublic | null;
   isAdmin: boolean;
   cloudOnly?: boolean;
+  savedIds: ReadonlySet<string>;
+  mediaPrefs: MediaPreferences;
+  onToggleSave: (postId: string) => void;
+  onUpdateMediaPref: <K extends keyof MediaPreferences>(
+    key: K,
+    value: MediaPreferences[K]
+  ) => void;
   onOpenPhotoComposer: () => void;
   onOpenPrivateVault: () => void;
   onOpenUserProfile: (uid: string) => void;
-  onPostDeleted: (postId: string) => void;
+  onPostDeleted: (postId: string, postSnapshot?: PostItem) => void;
+  onPostUpdated?: (updated: PostItem) => void;
   onGalleryUploaded?: () => void;
   onRequireAuth?: () => void;
   onOpenQr?: (post: PostItem) => void;
@@ -67,10 +78,15 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
   currentProfile,
   isAdmin,
   cloudOnly = false,
+  savedIds,
+  mediaPrefs,
+  onToggleSave,
+  onUpdateMediaPref,
   onOpenPhotoComposer,
   onOpenPrivateVault,
   onOpenUserProfile,
   onPostDeleted,
+  onPostUpdated,
   onGalleryUploaded,
   onRequireAuth,
   onOpenQr,
@@ -82,8 +98,11 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
   const [mediaFilter, setMediaFilter] = useState<'all' | 'photo' | 'video'>('all');
   const [albumFilter, setAlbumFilter] = useState('सभी');
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedItem, setSelectedItem] = useState<PostItem | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [reelIndex, setReelIndex] = useState<number | null>(null);
   const [showQuickUpload, setShowQuickUpload] = useState(false);
+  const [galleryToast, setGalleryToast] = useState('');
+  const savedScrollYRef = useRef<number>(0);
 
   // Admin PIN management modal state
   const [showPinModal, setShowPinModal] = useState(false);
@@ -135,13 +154,49 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
     });
   }, [allGalleryItems, mediaFilter, albumFilter, searchTerm]);
 
+  const filteredPhotos = useMemo(
+    () => filteredItems.filter((i) => i.mediaType === 'photo'),
+    [filteredItems]
+  );
+  const filteredVideos = useMemo(
+    () => filteredItems.filter((i) => i.mediaType === 'video'),
+    [filteredItems]
+  );
+
+  const notify = (msg: string) => {
+    setGalleryToast(msg);
+    setTimeout(() => setGalleryToast((prev) => (prev === msg ? '' : prev)), 2600);
+  };
+
+  const handleOpenItem = (item: PostItem) => {
+    savedScrollYRef.current = window.scrollY;
+    if (item.mediaType === 'video') {
+      const vIdx = filteredVideos.findIndex((v) => v.id === item.id);
+      setReelIndex(vIdx >= 0 ? vIdx : 0);
+    } else {
+      const pIdx = filteredPhotos.findIndex((p) => p.id === item.id);
+      setLightboxIndex(pIdx >= 0 ? pIdx : 0);
+    }
+  };
+
+  const handleCloseViewer = () => {
+    setLightboxIndex(null);
+    setReelIndex(null);
+    // Restore user's exact scroll position where they clicked the photo/video
+    const targetY = savedScrollYRef.current;
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: targetY, behavior: 'auto' });
+    });
+  };
+
   const handleUnlock = () => {
     setGallerySessionUnlocked(true);
     setUnlocked(true);
   };
 
   const handleLockGallery = () => {
-    setSelectedItem(null);
+    setLightboxIndex(null);
+    setReelIndex(null);
     setShowQuickUpload(false);
     setShowPinModal(false);
     setGallerySessionUnlocked(false);
@@ -178,11 +233,11 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
   };
 
   const handleItemDeleted = (id: string) => {
+    const snapshot = allGalleryItems.find((i) => i.id === id);
     if (id.startsWith('nss_2026_')) {
       setHiddenSeedIds(addHiddenBundledId(id));
     }
-    setSelectedItem(null);
-    onPostDeleted(id);
+    onPostDeleted(id, snapshot);
   };
 
   const handleOpenQuickUpload = () => {
@@ -208,7 +263,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="bg-white/95 dark:bg-[#171A21]/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+      <div className="bg-white/95 dark:bg-[#171A21]/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 shadow-sm">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-xl font-bold flex items-center gap-2 text-slate-900 dark:text-white">
@@ -216,7 +271,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
               {cloudOnly ? 'क्लाउड फुल-साइज गैलरी' : 'फ़ोटो व वीडियो गैलरी'}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              PIN से सुरक्षित संग्रह — सभी {counts.photos} फ़ोटो व {counts.videos} वीडियो (NSS शिविर 2026: {counts.nssCount} यादें)। आप कभी भी नई फ़ोटो व वीडियो जोड़ सकते हैं।
+              PIN से सुरक्षित संग्रह — {counts.photos} फ़ोटो व {counts.videos} वीडियो (NSS शिविर 2026: {counts.nssCount})। फ़ोटो पर क्लिक करके बाएं/दाएं स्वाइप व ज़ूम करें।
             </p>
           </div>
 
@@ -224,7 +279,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
             <button
               type="button"
               onClick={handleLockGallery}
-              className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+              className="hs-btn min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5 text-[#D95D24]" />
               गैलरी लॉक करें
@@ -239,7 +294,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
                   setConfirmPin('');
                   setShowPinModal(true);
                 }}
-                className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                className="hs-btn min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
               >
                 <KeyRound className="w-3.5 h-3.5 text-[#146C53]" />
                 PIN बदलें
@@ -248,11 +303,11 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
           <button
             type="button"
             onClick={handleOpenQuickUpload}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D95D24] to-[#E87A2B] text-white text-xs sm:text-sm font-semibold flex items-center gap-2 hover:opacity-95 whitespace-nowrap"
+            className="hs-btn min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#D95D24] to-[#E87A2B] text-white text-xs sm:text-sm font-semibold flex items-center gap-2 shadow-md hover:opacity-95 whitespace-nowrap"
           >
             <Upload className="w-4 h-4" />
             फ़ोटो / वीडियो जोड़ें
@@ -260,7 +315,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
           <button
             type="button"
             onClick={onOpenPhotoComposer}
-            className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            className="hs-btn min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             <Camera className="w-4 h-4 text-[#D95D24]" />
             फ़ोटो क्रॉप / सिंगल
@@ -268,13 +323,19 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
           <button
             type="button"
             onClick={onOpenPrivateVault}
-            className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            className="hs-btn min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             <Lock className="w-4 h-4 text-[#146C53]" />
             प्राइवेट गैलरी
           </button>
         </div>
       </div>
+
+      {galleryToast && (
+        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 text-xs font-semibold">
+          {galleryToast}
+        </div>
+      )}
 
       {/* Media Type & Search Row */}
       <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
@@ -297,7 +358,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setMediaFilter(tab.id)}
-                className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+                className={`hs-btn min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap flex items-center gap-1.5 ${
                   active
                     ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -330,7 +391,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
             key={alb}
             type="button"
             onClick={() => setAlbumFilter(alb)}
-            className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            className={`hs-btn min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 ${
               albumFilter === alb
                 ? 'bg-white dark:bg-[#171A21] text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-400'
@@ -342,14 +403,14 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
       </div>
 
       {filteredItems.length === 0 ? (
-        <div className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-3">
+        <div className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-3 shadow-sm">
           <p className="text-sm text-slate-600 dark:text-slate-400">
             इस एल्बम या फ़िल्टर में अभी कोई फ़ोटो/वीडियो नहीं मिला।
           </p>
           <button
             type="button"
             onClick={handleOpenQuickUpload}
-            className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#D95D24] text-white text-sm font-semibold inline-flex items-center gap-2"
+            className="hs-btn min-h-[44px] px-5 py-2.5 rounded-xl bg-[#D95D24] text-white text-sm font-semibold inline-flex items-center gap-2 shadow-md"
           >
             <Upload className="w-4 h-4" />
             नई फ़ोटो / वीडियो अपलोड करें
@@ -366,13 +427,13 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
               <div
                 key={item.id}
                 data-testid="gallery-card"
-                className="group bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col"
+                className="group relative bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-visible shadow-sm flex flex-col"
               >
                 <button
                   type="button"
-                  onClick={() => setSelectedItem(item)}
+                  onClick={() => handleOpenItem(item)}
                   aria-label={item.caption || `${isVideo ? 'वीडियो' : 'फ़ोटो'} खोलें`}
-                  className={`relative aspect-[4/3] w-full overflow-hidden ${isVideo ? 'bg-slate-950' : 'bg-slate-100 dark:bg-slate-900'}`}
+                  className={`relative aspect-[4/3] w-full overflow-hidden rounded-t-2xl ${isVideo ? 'bg-slate-950' : 'bg-slate-100 dark:bg-slate-900'}`}
                 >
                   {isVideo ? (
                     <>
@@ -390,7 +451,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
                       </div>
                       <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/70 text-white text-[11px] font-semibold flex items-center gap-1">
                         <Video className="w-3 h-3" />
-                        वीडियो
+                        Reel
                       </span>
                     </>
                   ) : (
@@ -407,6 +468,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
                     <p className="text-xs text-white line-clamp-2">{item.caption}</p>
                   </div>
                 </button>
+
                 <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
                   <div className="min-w-0">
                     <button
@@ -424,15 +486,15 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1 shrink-0 text-slate-500">
+                  <div className="flex items-center gap-0.5 shrink-0 text-slate-500">
                     {onOpenQr && item.status === 'active' && !isVideo && (
                       <button
                         type="button"
                         onClick={() => onOpenQr(item)}
                         aria-label="QR कोड"
-                        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-[#D95D24]"
+                        className="hs-btn p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-[#D95D24]"
                       >
-                        <QrCode className="w-3.5 h-3.5" />
+                        <QrCode className="w-4 h-4" />
                       </button>
                     )}
                     {canDownload && (
@@ -444,11 +506,34 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
                           downloadProtectedFile(item.mediaUrl, `hamar-surta-${item.id}${safeExt}`);
                         }}
                         aria-label={isVideo ? 'वीडियो डाउनलोड करें' : 'फ़ोटो डाउनलोड करें'}
-                        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="hs-btn p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
                       >
-                        <Download className="w-3.5 h-3.5" />
+                        <Download className="w-4 h-4" />
                       </button>
                     )}
+                    <MediaActionsMenu
+                      post={item}
+                      currentProfile={currentProfile}
+                      isAdmin={isAdmin}
+                      isSaved={savedIds.has(item.id)}
+                      onToggleSave={() => {
+                        onToggleSave(item.id);
+                        notify(savedIds.has(item.id) ? 'सेव से हटाया गया।' : 'गैलरी में सेव हुआ!');
+                      }}
+                      onOpenQr={onOpenQr}
+                      onPostUpdated={onPostUpdated}
+                      onPostDeleted={handleItemDeleted}
+                      onRequireAuth={onRequireAuth}
+                      canDownload={canDownload}
+                      isVideo={isVideo}
+                      videoQuality={mediaPrefs.videoQuality}
+                      onChangeVideoQuality={(q) => onUpdateMediaPref('videoQuality', q)}
+                      captionsEnabled={mediaPrefs.captionsEnabled}
+                      onToggleCaptions={() =>
+                        onUpdateMediaPref('captionsEnabled', !mediaPrefs.captionsEnabled)
+                      }
+                      onFeedback={notify}
+                    />
                   </div>
                 </div>
               </div>
@@ -457,38 +542,44 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
         </div>
       )}
 
-      {/* Lightbox Modal for Photos & Videos */}
-      {selectedItem && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
-          role="dialog"
-          aria-modal="true"
-          aria-label="मीडिया प्रीव्यू"
-        >
-          <div className="max-w-xl w-full relative">
-            <button
-              type="button"
-              onClick={() => setSelectedItem(null)}
-              aria-label="बंद करें"
-              className="absolute -top-12 right-0 min-h-[40px] min-w-[40px] rounded-full bg-white/15 text-white flex items-center justify-center hover:bg-white/25"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <PostCard
-              post={selectedItem}
-              currentProfile={currentProfile}
-              isAdmin={isAdmin}
-              onOpenUserProfile={(uid) => {
-                setSelectedItem(null);
-                onOpenUserProfile(uid);
-              }}
-              onPostDeleted={handleItemDeleted}
-              onRequireAuth={onRequireAuth}
-              onOpenQr={onOpenQr}
-              canDownload={canDownload}
-            />
-          </div>
-        </div>
+      {/* Full-Screen Photo Lightbox with Swipe & Pinch/Double-Tap Zoom */}
+      {lightboxIndex !== null && filteredPhotos.length > 0 && (
+        <PhotoLightboxModal
+          photos={filteredPhotos}
+          initialIndex={lightboxIndex}
+          currentProfile={currentProfile}
+          isAdmin={isAdmin}
+          savedIds={savedIds}
+          prefs={mediaPrefs}
+          canDownload={canDownload}
+          onToggleSave={onToggleSave}
+          onOpenQr={onOpenQr}
+          onPostUpdated={onPostUpdated}
+          onPostDeleted={handleItemDeleted}
+          onOpenUserProfile={onOpenUserProfile}
+          onRequireAuth={onRequireAuth}
+          onClose={handleCloseViewer}
+        />
+      )}
+
+      {/* Full-Screen Reels Video Viewer */}
+      {reelIndex !== null && filteredVideos.length > 0 && (
+        <ReelsViewerModal
+          videos={filteredVideos}
+          initialIndex={reelIndex}
+          currentProfile={currentProfile}
+          isAdmin={isAdmin}
+          savedIds={savedIds}
+          prefs={mediaPrefs}
+          canDownload={canDownload}
+          onToggleSave={onToggleSave}
+          onUpdatePref={onUpdateMediaPref}
+          onPostUpdated={onPostUpdated}
+          onPostDeleted={handleItemDeleted}
+          onOpenUserProfile={onOpenUserProfile}
+          onRequireAuth={onRequireAuth}
+          onClose={handleCloseViewer}
+        />
       )}
 
       {/* Multi-file Photo & Video Upload Modal */}
@@ -512,7 +603,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
           aria-modal="true"
           aria-label="गैलरी PIN बदलें"
         >
-          <div className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-3xl max-w-sm w-full p-6 space-y-4 shadow-xl">
+          <div className="hs-modal-pop bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-3xl max-w-sm w-full p-6 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-[#146C53]" />
@@ -522,7 +613,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
                 type="button"
                 onClick={() => setShowPinModal(false)}
                 aria-label="बंद करें"
-                className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="hs-btn p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -568,13 +659,13 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
                 <button
                   type="button"
                   onClick={handleResetPin}
-                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="hs-btn min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   डिफ़ॉल्ट ({DEFAULT_GALLERY_PIN})
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[40px] px-4 rounded-xl bg-[#146C53] text-white text-xs font-semibold hover:opacity-95"
+                  className="hs-btn min-h-[40px] px-4 rounded-xl bg-[#146C53] text-white text-xs font-semibold shadow-sm hover:opacity-95"
                 >
                   PIN सहेजें
                 </button>

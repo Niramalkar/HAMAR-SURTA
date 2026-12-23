@@ -20,6 +20,16 @@ import {
   resolveBackgroundPresentation,
 } from './utils/accessControl';
 import { isNssGalleryPost } from './utils/nssGallerySeed';
+import { removeHiddenBundledId } from './utils/galleryPin';
+import {
+  type MediaPreferences,
+  loadMediaPreferences,
+  loadSavedPostIds,
+  pushLocalTrashEntry,
+  removeLocalTrashEntry,
+  toggleSavedPostId,
+  updateMediaPreference,
+} from './utils/mediaHub';
 import {
   type AppSettings,
   type FollowItem,
@@ -51,6 +61,8 @@ import { AdminPanelView } from './components/AdminPanelView';
 import { AdmissionGateBanner } from './components/AdmissionGateBanner';
 import { LinkMemoriesView } from './components/LinkMemoriesView';
 import { QrPhotoModal } from './components/QrPhotoModal';
+import { PhotoLightboxModal } from './components/PhotoLightboxModal';
+import { ReelsViewerModal } from './components/ReelsViewerModal';
 import { ResolvedImg } from './components/ResolvedMedia';
 import { useResolvedMediaUrl } from './hooks/useResolvedMediaUrl';
 import { resolvePlayableMediaUrl } from './utils/cloudMediaCache';
@@ -248,6 +260,108 @@ function MainApp() {
   >('all');
   const [loadingFeed, setLoadingFeed] = useState(false);
   const [feedError, setFeedError] = useState('');
+
+  // Saved posts, media preferences, Undo toast & global full-screen viewers
+  const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
+  const [mediaPrefs, setMediaPrefs] = useState<MediaPreferences>(() => loadMediaPreferences());
+  const [homeLightboxIndex, setHomeLightboxIndex] = useState<number | null>(null);
+  const [homeReelIndex, setHomeReelIndex] = useState<number | null>(null);
+  const [undoToast, setUndoToast] = useState<{ message: string; post?: PostItem } | null>(null);
+  const savedHomeScrollRef = useRef<number>(0);
+
+  useEffect(() => {
+    setSavedIds(loadSavedPostIds(profile?.uid));
+  }, [profile?.uid]);
+
+  const handleToggleSave = useCallback(
+    (postId: string) => {
+      const res = toggleSavedPostId(profile?.uid, postId);
+      setSavedIds(res.ids);
+    },
+    [profile?.uid]
+  );
+
+  const handleUpdateMediaPref = useCallback(
+    <K extends keyof MediaPreferences>(key: K, value: MediaPreferences[K]) => {
+      setMediaPrefs(updateMediaPreference(key, value));
+    },
+    []
+  );
+
+  const handlePostUpdated = useCallback((updated: PostItem) => {
+    setPosts((prev) => prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)));
+  }, []);
+
+  const handlePostDeleted = useCallback(
+    (postId: string, snapshot?: PostItem) => {
+      const target = snapshot || posts.find((p) => p.id === postId);
+      if (target) {
+        pushLocalTrashEntry(target, profile?.uid || '', target.id.startsWith('nss_2026_'));
+      }
+      setPosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, status: 'removed' as const } : p))
+      );
+      setUndoToast({
+        message: 'पोस्ट "हाल ही में हटाए गए" में भेजी गई।',
+        post: target,
+      });
+      setTimeout(() => {
+        setUndoToast((cur) => (cur?.post?.id === postId ? null : cur));
+      }, 6500);
+    },
+    [posts, profile?.uid]
+  );
+
+  const handleRestorePost = useCallback(async (post: PostItem) => {
+    if (post.id.startsWith('nss_2026_')) {
+      removeHiddenBundledId(post.id);
+      removeLocalTrashEntry(post.id);
+      setUndoToast(null);
+      return;
+    }
+    try {
+      await apiFetch(`/api/posts/${post.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'active' }),
+      });
+      removeLocalTrashEntry(post.id);
+      setPosts((prev) => {
+        const exists = prev.some((p) => p.id === post.id);
+        if (exists) {
+          return prev.map((p) => (p.id === post.id ? { ...p, status: 'active' as const } : p));
+        }
+        return [{ ...post, status: 'active' as const }, ...prev];
+      });
+      setUndoToast({ message: 'पोस्ट सफलतापूर्वक वापस आ गई!' });
+      setTimeout(() => setUndoToast(null), 2600);
+    } catch (err) {
+      setUndoToast({
+        message: err instanceof Error ? err.message : 'Restore करने में समस्या आई।',
+      });
+      setTimeout(() => setUndoToast(null), 3000);
+    }
+  }, []);
+
+  const handlePermanentDeletePost = useCallback(async (post: PostItem) => {
+    if (post.id.startsWith('nss_2026_')) {
+      removeLocalTrashEntry(post.id);
+      setUndoToast({ message: 'चयनित संदर्भ सूची से हटाया गया।' });
+      setTimeout(() => setUndoToast(null), 2600);
+      return;
+    }
+    try {
+      await apiFetch(`/api/posts/${post.id}`, { method: 'DELETE' });
+      removeLocalTrashEntry(post.id);
+      setPosts((prev) => prev.filter((p) => p.id !== post.id));
+      setUndoToast({ message: 'पोस्ट स्थायी रूप से हटाई गई।' });
+      setTimeout(() => setUndoToast(null), 2600);
+    } catch (err) {
+      setUndoToast({
+        message: err instanceof Error ? err.message : 'केवल एडमिटर स्थायी रूप से हटा सकते हैं।',
+      });
+      setTimeout(() => setUndoToast(null), 3000);
+    }
+  }, []);
 
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerMode, setComposerMode] = useState<'post' | 'story'>('post');
@@ -534,9 +648,12 @@ function MainApp() {
     setActiveTab('profile');
   };
 
+  const activePosts = useMemo(() => posts.filter((p) => p.status !== 'removed'), [posts]);
+  const deletedPosts = useMemo(() => posts.filter((p) => p.status === 'removed'), [posts]);
+
   const filteredHomePosts = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
-    return posts.filter((p) => {
+    return activePosts.filter((p) => {
       // Keep bulk NSS शिविर 2026 ceremony photos tucked inside the PIN-locked Gallery unless searched
       if (!q && isNssGalleryPost(p)) return false;
       if (homeFeedFilter === 'photo' && p.mediaType !== 'photo') return false;
@@ -554,7 +671,16 @@ function MainApp() {
         p.hashtags.some((h) => h.toLowerCase().includes(q))
       );
     });
-  }, [posts, homeFeedFilter, globalSearch]);
+  }, [activePosts, homeFeedFilter, globalSearch]);
+
+  const homePhotos = useMemo(
+    () => filteredHomePosts.filter((p) => p.mediaType === 'photo' && Boolean(p.mediaUrl)),
+    [filteredHomePosts]
+  );
+  const homeVideos = useMemo(
+    () => filteredHomePosts.filter((p) => p.mediaType === 'video' && Boolean(p.mediaUrl)),
+    [filteredHomePosts]
+  );
 
   const matchingUsers = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
@@ -1138,9 +1264,23 @@ function MainApp() {
                 </div>
               )}
 
-              {loadingFeed && posts.length === 0 ? (
-                <div className="bg-white/90 dark:bg-[#171A21]/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center text-sm text-slate-500">
-                  सांस्कृतिक संग्रह लोड हो रहा है...
+              {loadingFeed && activePosts.length === 0 ? (
+                <div className="space-y-4">
+                  {[1, 2].map((n) => (
+                    <div
+                      key={n}
+                      className="bg-white/90 dark:bg-[#171A21]/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-full hs-skeleton" />
+                        <div className="space-y-1.5 flex-1">
+                          <div className="h-3.5 w-32 rounded hs-skeleton" />
+                          <div className="h-3 w-48 rounded hs-skeleton" />
+                        </div>
+                      </div>
+                      <div className="h-56 w-full rounded-xl hs-skeleton" />
+                    </div>
+                  ))}
                 </div>
               ) : filteredHomePosts.length === 0 ? (
                 <div className="bg-white/90 dark:bg-[#171A21]/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-4">
@@ -1150,7 +1290,7 @@ function MainApp() {
                   <button
                     type="button"
                     onClick={() => openComposer('post', 'photo')}
-                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D95D24] to-[#E87A2B] text-white text-xs font-semibold"
+                    className="hs-btn min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#D95D24] to-[#E87A2B] text-white text-xs font-semibold shadow-md"
                   >
                     पहली याद जोड़ें
                   </button>
@@ -1164,12 +1304,27 @@ function MainApp() {
                       currentProfile={profile}
                       isAdmin={isAdmin}
                       canDownload={accessEval.canDownloadMedia}
+                      isSaved={savedIds.has(post.id)}
+                      mediaPrefs={mediaPrefs}
+                      onToggleSave={handleToggleSave}
+                      onUpdateMediaPref={handleUpdateMediaPref}
                       playingAudioId={isAudioPlaying ? currentTrack?.id : null}
                       onPlayAudio={handleSelectAudioTrack}
                       onOpenUserProfile={handleOpenUserProfile}
-                      onPostDeleted={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
+                      onPostDeleted={(id) => handlePostDeleted(id, post)}
+                      onPostUpdated={handlePostUpdated}
                       onHashtagClick={(tag) => setGlobalSearch(tag)}
                       onOpenQr={(p) => setQrPost(p)}
+                      onOpenPhotoViewer={(p) => {
+                        savedHomeScrollRef.current = window.scrollY;
+                        const idx = homePhotos.findIndex((item) => item.id === p.id);
+                        setHomeLightboxIndex(idx >= 0 ? idx : 0);
+                      }}
+                      onOpenReelViewer={(p) => {
+                        savedHomeScrollRef.current = window.scrollY;
+                        const idx = homeVideos.findIndex((item) => item.id === p.id);
+                        setHomeReelIndex(idx >= 0 ? idx : 0);
+                      }}
                     />
                   ))}
                 </div>
@@ -1179,14 +1334,19 @@ function MainApp() {
 
           {activeTab === 'photos' && (
             <PhotoGalleryView
-              posts={posts}
+              posts={activePosts}
               currentProfile={profile}
               isAdmin={isAdmin}
               canDownload={accessEval.canDownloadMedia}
+              savedIds={savedIds}
+              mediaPrefs={mediaPrefs}
+              onToggleSave={handleToggleSave}
+              onUpdateMediaPref={handleUpdateMediaPref}
               onOpenPhotoComposer={() => openComposer('post', 'photo')}
               onOpenPrivateVault={() => handleSelectTab('private')}
               onOpenUserProfile={handleOpenUserProfile}
-              onPostDeleted={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
+              onPostDeleted={handlePostDeleted}
+              onPostUpdated={handlePostUpdated}
               onGalleryUploaded={loadAllData}
               onOpenQr={(p) => setQrPost(p)}
             />
@@ -1194,15 +1354,20 @@ function MainApp() {
 
           {activeTab === 'cloud' && (
             <PhotoGalleryView
-              posts={posts}
+              posts={activePosts}
               currentProfile={profile}
               isAdmin={isAdmin}
               cloudOnly={true}
               canDownload={accessEval.canDownloadMedia}
+              savedIds={savedIds}
+              mediaPrefs={mediaPrefs}
+              onToggleSave={handleToggleSave}
+              onUpdateMediaPref={handleUpdateMediaPref}
               onOpenPhotoComposer={() => openComposer('post', 'photo')}
               onOpenPrivateVault={() => handleSelectTab('private')}
               onOpenUserProfile={handleOpenUserProfile}
-              onPostDeleted={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
+              onPostDeleted={handlePostDeleted}
+              onPostUpdated={handlePostUpdated}
               onGalleryUploaded={loadAllData}
               onOpenQr={(p) => setQrPost(p)}
             />
@@ -1210,12 +1375,18 @@ function MainApp() {
 
           {activeTab === 'videos' && (
             <VideoSectionView
-              posts={posts}
+              posts={activePosts}
               currentProfile={profile}
               isAdmin={isAdmin}
+              savedIds={savedIds}
+              mediaPrefs={mediaPrefs}
+              canDownload={accessEval.canDownloadMedia}
+              onToggleSave={handleToggleSave}
+              onUpdateMediaPref={handleUpdateMediaPref}
               onOpenVideoComposer={() => openComposer('post', 'video')}
               onOpenUserProfile={handleOpenUserProfile}
-              onPostDeleted={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
+              onPostDeleted={handlePostDeleted}
+              onPostUpdated={handlePostUpdated}
               onHashtagClick={(tag) => {
                 setGlobalSearch(tag);
                 setActiveTab('home');
@@ -1309,8 +1480,14 @@ function MainApp() {
             <ProfileView
               profile={inspectedProfile}
               currentProfile={profile}
-              posts={posts}
+              posts={activePosts}
+              deletedPosts={deletedPosts}
               isAdmin={isAdmin}
+              savedIds={savedIds}
+              mediaPrefs={mediaPrefs}
+              canDownload={accessEval.canDownloadMedia}
+              onToggleSave={handleToggleSave}
+              onUpdateMediaPref={handleUpdateMediaPref}
               onBackToOwnProfile={
                 viewedUserUid
                   ? () => {
@@ -1320,7 +1497,10 @@ function MainApp() {
               }
               onOpenUserProfile={handleOpenUserProfile}
               onProfileUpdated={loadAllData}
-              onPostDeleted={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
+              onPostDeleted={handlePostDeleted}
+              onPostUpdated={handlePostUpdated}
+              onRestorePost={handleRestorePost}
+              onPermanentDeletePost={handlePermanentDeletePost}
               onLogout={handleLogout}
               onOpenQr={(p) => setQrPost(p)}
             />
@@ -1479,12 +1659,15 @@ function MainApp() {
         </aside>
       </div>
 
-      {/* Mobile Fixed Bottom Tab Bar */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 dark:bg-[#171A21]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center">
+      {/* Mobile Fixed Instagram-style Bottom Navigation Bar */}
+      <nav
+        aria-label="मोबाइल नेविगेशन"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-15 bg-white/95 dark:bg-[#171A21]/95 backdrop-blur-lg border-t border-slate-200/80 dark:border-slate-800/80 shadow-[0_-4px_20px_rgba(0,0,0,0.06)] grid grid-cols-5 items-center"
+      >
         {[
-          { id: 'home' as NavTab, label: 'फ़ीड', icon: Home },
-          { id: 'photos' as NavTab, label: 'फ़ोटो', icon: ImageIcon },
-          { id: 'chhattisgarh' as NavTab, label: 'छत्तीसगढ़', icon: Sparkles },
+          { id: 'home' as NavTab, label: 'होम', icon: Home },
+          { id: 'photos' as NavTab, label: 'गैलरी', icon: ImageIcon },
+          { id: 'videos' as NavTab, label: 'Reels', icon: Video },
           { id: 'friends' as NavTab, label: 'संगवारी', icon: Users },
           { id: 'profile' as NavTab, label: 'प्रोफ़ाइल', icon: UserIcon },
         ].map((item) => {
@@ -1495,18 +1678,97 @@ function MainApp() {
               key={item.id}
               type="button"
               onClick={() => handleSelectTab(item.id)}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
+              className={`hs-btn h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
                 active
                   ? 'text-[#D95D24] dark:text-[#F59E0B]'
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              <Icon className="w-5 h-5" />
+              <span
+                className={`p-1 rounded-xl transition-colors ${
+                  active ? 'bg-[#D95D24]/12' : ''
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+              </span>
               <span className="truncate max-w-[64px]">{item.label}</span>
             </button>
           );
         })}
       </nav>
+
+      {/* Undo / Restore Toast */}
+      {undoToast && (
+        <div
+          role="status"
+          className="hs-modal-pop fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[65] max-w-[92vw] px-4 py-2.5 rounded-2xl bg-slate-900/95 text-white text-xs font-semibold shadow-2xl border border-white/10 flex items-center gap-3"
+        >
+          <span>{undoToast.message}</span>
+          {undoToast.post && (
+            <button
+              type="button"
+              onClick={() => undoToast.post && void handleRestorePost(undoToast.post)}
+              className="text-amber-400 hover:underline font-bold shrink-0"
+            >
+              वापस लाएं
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setUndoToast(null)}
+            aria-label="बंद करें"
+            className="text-white/60 hover:text-white"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Global Full-Screen Photo Viewer from Home Feed */}
+      {homeLightboxIndex !== null && homePhotos.length > 0 && (
+        <PhotoLightboxModal
+          photos={homePhotos}
+          initialIndex={homeLightboxIndex}
+          currentProfile={profile}
+          isAdmin={isAdmin}
+          savedIds={savedIds}
+          prefs={mediaPrefs}
+          canDownload={accessEval.canDownloadMedia}
+          onToggleSave={handleToggleSave}
+          onOpenQr={(p) => setQrPost(p)}
+          onPostUpdated={handlePostUpdated}
+          onPostDeleted={handlePostDeleted}
+          onOpenUserProfile={handleOpenUserProfile}
+          onClose={() => {
+            setHomeLightboxIndex(null);
+            const y = savedHomeScrollRef.current;
+            requestAnimationFrame(() => window.scrollTo({ top: y, behavior: 'auto' }));
+          }}
+        />
+      )}
+
+      {/* Global Full-Screen Reels Viewer from Home Feed */}
+      {homeReelIndex !== null && homeVideos.length > 0 && (
+        <ReelsViewerModal
+          videos={homeVideos}
+          initialIndex={homeReelIndex}
+          currentProfile={profile}
+          isAdmin={isAdmin}
+          savedIds={savedIds}
+          prefs={mediaPrefs}
+          canDownload={accessEval.canDownloadMedia}
+          onToggleSave={handleToggleSave}
+          onUpdatePref={handleUpdateMediaPref}
+          onPostUpdated={handlePostUpdated}
+          onPostDeleted={handlePostDeleted}
+          onOpenUserProfile={handleOpenUserProfile}
+          onClose={() => {
+            setHomeReelIndex(null);
+            const y = savedHomeScrollRef.current;
+            requestAnimationFrame(() => window.scrollTo({ top: y, behavior: 'auto' }));
+          }}
+        />
+      )}
 
       {/* Post & Story Composer Modal */}
       {composerOpen && (

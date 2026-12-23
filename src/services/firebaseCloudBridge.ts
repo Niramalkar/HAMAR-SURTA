@@ -1577,9 +1577,77 @@ export async function handleFirebaseCloudFetch(
       if (!postSnap.exists()) return jsonResponse({ error: 'पोस्ट नहीं मिली।' }, 404);
       const postData = postSnap.data();
 
+      if (!subRoute && method === 'PATCH') {
+        const isOwner = String(postData.authorId || '') === caller.uid;
+        if (caller.role !== 'admitter' && !isOwner) {
+          return jsonResponse({ error: 'केवल एडमिटर या पोस्ट स्वामी ही इसे बदल सकते हैं।' }, 403);
+        }
+        const body = await parseRequestJson(init);
+        const updates: Record<string, unknown> = {
+          updatedAt: serverTimestamp(),
+        };
+
+        if (typeof body.status === 'string') {
+          const nextStatus = body.status === 'active' ? 'active' : body.status === 'removed' ? 'removed' : '';
+          if (!nextStatus) {
+            return jsonResponse({ error: 'अमान्य स्थिति मान।' }, 400);
+          }
+          if (caller.role !== 'admitter' && postData.status === 'pending_approval') {
+            return jsonResponse({ error: 'स्वीकृति प्रतीक्षारत पोस्ट को स्वयं सक्रिय नहीं किया जा सकता।' }, 403);
+          }
+          updates.status = nextStatus;
+        } else {
+          if (typeof body.caption === 'string') {
+            updates.caption = body.caption.trim().slice(0, 1500);
+            const extractedTags = Array.from(
+              new Set(
+                ((updates.caption as string).match(/#[\p{L}\p{N}_]+/gu) || []).map((t) =>
+                  t.slice(0, 60)
+                )
+              )
+            ).slice(0, 12);
+            updates.hashtags = extractedTags;
+          }
+          if (typeof body.album === 'string') {
+            updates.album = body.album.trim().slice(0, 80) || 'सामान्य';
+          }
+          if (typeof body.playlist === 'string') {
+            updates.playlist = body.playlist.trim().slice(0, 80);
+          }
+          if (typeof body.chhattisgarhCategory === 'string') {
+            updates.chhattisgarhCategory = body.chhattisgarhCategory.trim().slice(0, 60) || 'सामान्य';
+          }
+        }
+
+        try {
+          await updateDoc(postRef, updates);
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `posts/${postId}`);
+        }
+        const refreshed = await getDoc(postRef);
+        const merged = (refreshed.data() || { ...postData, ...updates }) as Record<string, unknown>;
+        const nowMs = Date.now();
+        return jsonResponse({
+          ok: true,
+          post: {
+            ...merged,
+            id: refreshed.id,
+            mediaUrl: resolveAssetUrl(String(merged.mediaUrl || '')),
+            coverUrl: resolveAssetUrl(String(merged.coverUrl || '')),
+            authorAvatar: resolveAssetUrl(String(merged.authorAvatar || '')),
+            likedByMe: Boolean(body.likedByMe),
+            createdAtMs:
+              typeof (merged.createdAt as { toMillis?: () => number } | undefined)?.toMillis === 'function'
+                ? (merged.createdAt as { toMillis: () => number }).toMillis()
+                : Number(merged.createdAtMs || nowMs),
+            updatedAtMs: nowMs,
+          },
+        });
+      }
+
       if (!subRoute && method === 'DELETE') {
         if (caller.role !== 'admitter') {
-          return jsonResponse({ error: 'केवल एडमिटर ही पोस्ट हटा सकते हैं।' }, 403);
+          return jsonResponse({ error: 'केवल एडमिटर ही पोस्ट को स्थायी रूप से हटा सकते हैं।' }, 403);
         }
         try {
           await deleteDoc(postRef);

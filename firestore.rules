@@ -476,6 +476,12 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'album', 'playlist', 'chhattisgarhCategory', 'hashtags', 'updatedAt'])
           ) ||
           (
+            existing().authorId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            existing().status in ['active', 'removed'] &&
+            incoming().status in ['active', 'removed']
+          ) ||
+          (
             incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
             (
               incoming().likesCount == existing().likesCount + 1 ||

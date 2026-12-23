@@ -1157,6 +1157,42 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     const post = store.posts.find((p) => p.id === postId);
     if (!post) return jsonResponse({ error: 'पोस्ट नहीं मिली।' }, 404);
 
+    if (!subRoute && method === 'PATCH') {
+      const isOwner = post.authorId === user.uid;
+      if (user.role !== 'admitter' && !isOwner) {
+        return jsonResponse({ error: 'केवल एडमिटर या पोस्ट स्वामी ही इसे बदल सकते हैं।' }, 403);
+      }
+      const body = await parseRequestJson(init);
+      if (typeof body.status === 'string') {
+        if (body.status !== 'active' && body.status !== 'removed') {
+          return jsonResponse({ error: 'अमान्य स्थिति मान।' }, 400);
+        }
+        if (user.role !== 'admitter' && post.status === 'pending_approval') {
+          return jsonResponse({ error: 'स्वीकृति प्रतीक्षारत पोस्ट को स्वयं सक्रिय नहीं किया जा सकता।' }, 403);
+        }
+        post.status = body.status;
+      }
+      if (typeof body.caption === 'string') {
+        post.caption = body.caption.trim().slice(0, 2000);
+        post.hashtags = Array.from(
+          new Set((post.caption.match(/#[\p{L}\p{N}_]+/gu) || []).map((t) => t.slice(0, 60)))
+        ).slice(0, 12);
+      }
+      if (typeof body.album === 'string') {
+        post.album = body.album.trim().slice(0, 60) || 'सामान्य';
+      }
+      if (typeof body.playlist === 'string') {
+        post.playlist = body.playlist.trim().slice(0, 80);
+      }
+      if (typeof body.chhattisgarhCategory === 'string') {
+        post.chhattisgarhCategory = body.chhattisgarhCategory.trim().slice(0, 60) || 'सामान्य';
+      }
+      post.updatedAtMs = Date.now();
+      saveStore(store);
+      emitStaticEvent('feed_updated', { reason: 'post_updated', postId });
+      return jsonResponse({ ok: true, post: serializePost(post, user.uid) });
+    }
+
     if (!subRoute && method === 'DELETE') {
       if (user.role !== 'admitter') return jsonResponse({ error: 'केवल एडमिटर पोस्ट हटा सकते हैं।' }, 403);
       store.posts = store.posts.filter((p) => p.id !== postId);

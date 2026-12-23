@@ -1994,7 +1994,54 @@ async function startServer() {
     res.json({ post: serializePost(newPost, caller.uid) });
   });
 
-  // STRICT: ONLY Admitter can delete any photo or post! Users CANNOT delete photos!
+  // Allow owner or admitter to edit post metadata or soft-delete / restore safely
+  app.patch('/api/posts/:postId', requireAuth, (req: Request, res: Response) => {
+    const caller = (req as Request & { caller: StoredUser }).caller;
+    const postId = String(req.params.postId || '');
+    const post = store.posts.find((p) => p.id === postId);
+    if (!post) {
+      res.status(404).json({ error: 'पोस्ट नहीं मिली।' });
+      return;
+    }
+    const isOwner = post.authorId === caller.uid;
+    if (caller.role !== 'admitter' && !isOwner) {
+      res.status(403).json({ error: 'केवल एडमिटर या पोस्ट स्वामी ही इसे बदल सकते हैं।' });
+      return;
+    }
+    if (typeof req.body?.status === 'string') {
+      const nextStatus = req.body.status;
+      if (nextStatus !== 'active' && nextStatus !== 'removed') {
+        res.status(400).json({ error: 'अमान्य स्थिति मान।' });
+        return;
+      }
+      if (caller.role !== 'admitter' && post.status === 'pending_approval') {
+        res.status(403).json({ error: 'स्वीकृति प्रतीक्षारत पोस्ट को स्वयं सक्रिय नहीं किया जा सकता।' });
+        return;
+      }
+      post.status = nextStatus;
+    }
+    if (typeof req.body?.caption === 'string') {
+      post.caption = req.body.caption.trim().slice(0, 2000);
+      post.hashtags = Array.from(
+        new Set((post.caption.match(/#[\p{L}\p{N}_]+/gu) || []).map((t) => t.slice(0, 60)))
+      ).slice(0, 12);
+    }
+    if (typeof req.body?.album === 'string') {
+      post.album = req.body.album.trim().slice(0, 60) || 'सामान्य';
+    }
+    if (typeof req.body?.playlist === 'string') {
+      post.playlist = req.body.playlist.trim().slice(0, 80);
+    }
+    if (typeof req.body?.chhattisgarhCategory === 'string') {
+      post.chhattisgarhCategory = req.body.chhattisgarhCategory.trim().slice(0, 60) || 'सामान्य';
+    }
+    post.updatedAtMs = Date.now();
+    saveStore(store);
+    broadcastLiveEvent('feed_updated', { reason: 'post_updated', postId });
+    res.json({ ok: true, post: serializePost(post, caller.uid) });
+  });
+
+  // STRICT: ONLY Admitter can permanently delete any photo or post!
   app.delete('/api/posts/:postId', requireAdmitter, (req: Request, res: Response) => {
     const postId = String(req.params.postId || '');
     const idx = store.posts.findIndex((p) => p.id === postId);

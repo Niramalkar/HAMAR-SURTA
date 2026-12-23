@@ -1,0 +1,768 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Bookmark,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Heart,
+  MessageCircle,
+  Pause,
+  Play,
+  Send,
+  Share2,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { FIELD_LIMITS, type PostComment, type PostItem, type UserPublic } from '../types';
+import { apiFetch, downloadProtectedFile, formatHindiDateTime } from '../services/api';
+import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
+import { inferSafeExtension } from '../utils/cloudMedia';
+import {
+  type MediaPreferences,
+  type VideoQualitySetting,
+  buildPostShareLink,
+  formatPlaybackTime,
+  getVideoPreloadForQuality,
+  isDoubleTapEvent,
+  nextCircularIndex,
+  prevCircularIndex,
+  resolveSwipeDirection,
+} from '../utils/mediaHub';
+import { MediaActionsMenu } from './MediaActionsMenu';
+import { ResolvedImg } from './ResolvedMedia';
+
+interface ReelsViewerModalProps {
+  videos: PostItem[];
+  initialIndex: number;
+  currentProfile: UserPublic | null;
+  isAdmin: boolean;
+  savedIds: ReadonlySet<string>;
+  prefs: MediaPreferences;
+  canDownload?: boolean;
+  onToggleSave: (postId: string) => void;
+  onUpdatePref: <K extends keyof MediaPreferences>(key: K, value: MediaPreferences[K]) => void;
+  onPostUpdated?: (updated: PostItem) => void;
+  onPostDeleted?: (postId: string) => void;
+  onOpenUserProfile: (uid: string) => void;
+  onRequireAuth?: () => void;
+  onClose: () => void;
+}
+
+export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
+  videos,
+  initialIndex,
+  currentProfile,
+  isAdmin,
+  savedIds,
+  prefs,
+  canDownload = true,
+  onToggleSave,
+  onUpdatePref,
+  onPostUpdated,
+  onPostDeleted,
+  onOpenUserProfile,
+  onRequireAuth,
+  onClose,
+}) => {
+  const [activeIndex, setActiveIndex] = useState(
+    Math.min(Math.max(0, initialIndex), Math.max(0, videos.length - 1))
+  );
+  const [isPaused, setIsPaused] = useState(false);
+  const [isMuted, setIsMuted] = useState(prefs.mutedByDefault);
+  const [progress, setProgress] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [buffering, setBuffering] = useState(true);
+  const [heartBurst, setHeartBurst] = useState(false);
+  const [statusToast, setStatusToast] = useState('');
+  const [showPlayPulse, setShowPlayPulse] = useState<'play' | 'pause' | null>(null);
+
+  const [likedMap, setLikedMap] = useState<Record<string, { liked: boolean; count: number }>>({});
+  const [commentCountMap, setCommentCountMap] = useState<Record<string, number>>({});
+  const [shareCountMap, setShareCountMap] = useState<Record<string, number>>({});
+
+  const [showComments, setShowComments] = useState(false);
+  const [comments, setComments] = useState<PostComment[]>([]);
+  const [loadingComments, setLoadingComments] = useState(false);
+  const [commentText, setCommentText] = useState('');
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const lastTapRef = useRef(0);
+  const wheelLockRef = useRef(0);
+
+  const currentVideo = videos[activeIndex];
+  const resolvedVideoUrl = useResolvedMediaUrl(currentVideo?.mediaUrl);
+
+  const showToast = useCallback((msg: string) => {
+    setStatusToast(msg);
+    setTimeout(() => setStatusToast((prev) => (prev === msg ? '' : prev)), 2400);
+  }, []);
+
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (videos.length === 0) {
+      onClose();
+      return;
+    }
+    if (activeIndex >= videos.length) {
+      setActiveIndex(videos.length - 1);
+    }
+  }, [videos.length, activeIndex, onClose]);
+
+  useEffect(() => {
+    setIsPaused(false);
+    setProgress(0);
+    setCurrentTime(0);
+    setDuration(0);
+    setBuffering(true);
+    setShowComments(false);
+    setComments([]);
+  }, [currentVideo?.id]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !resolvedVideoUrl) return;
+    el.muted = isMuted;
+    if (isPaused || !prefs.autoPlayReels) {
+      el.pause();
+    } else {
+      el.play().catch(() => {
+        // Fallback to muted autoplay if browser blocks audio autoplay
+        if (!el.muted) {
+          el.muted = true;
+          setIsMuted(true);
+          el.play().catch(() => setIsPaused(true));
+        }
+      });
+    }
+  }, [resolvedVideoUrl, isPaused, isMuted, prefs.autoPlayReels]);
+
+  const goNext = useCallback(() => {
+    if (videos.length <= 1) return;
+    setActiveIndex((idx) => nextCircularIndex(idx, videos.length));
+  }, [videos.length]);
+
+  const goPrev = useCallback(() => {
+    if (videos.length <= 1) return;
+    setActiveIndex((idx) => prevCircularIndex(idx, videos.length));
+  }, [videos.length]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (showComments) {
+        if (e.key === 'Escape') setShowComments(false);
+        return;
+      }
+      if (e.key === 'Escape') onClose();
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') goNext();
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') goPrev();
+      else if (e.key === ' ') {
+        e.preventDefault();
+        setIsPaused((p) => !p);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [goNext, goPrev, onClose, showComments]);
+
+  if (!currentVideo) return null;
+
+  const likedState = likedMap[currentVideo.id] || {
+    liked: Boolean(currentVideo.likedByMe),
+    count: currentVideo.likesCount,
+  };
+  const commentsCount = commentCountMap[currentVideo.id] ?? currentVideo.commentsCount;
+  const sharesCount = shareCountMap[currentVideo.id] ?? currentVideo.sharesCount;
+  const isSaved = savedIds.has(currentVideo.id);
+
+  const handleToggleLike = async (forceLike = false) => {
+    if (!currentProfile) {
+      onRequireAuth?.();
+      return;
+    }
+    if (forceLike && likedState.liked) {
+      setHeartBurst(true);
+      setTimeout(() => setHeartBurst(false), 740);
+      return;
+    }
+    if (forceLike) {
+      setHeartBurst(true);
+      setTimeout(() => setHeartBurst(false), 740);
+    }
+    try {
+      const res = await apiFetch<{ liked: boolean; likesCount: number }>(
+        `/api/posts/${currentVideo.id}/like`,
+        { method: 'POST' }
+      );
+      setLikedMap((prev) => ({
+        ...prev,
+        [currentVideo.id]: { liked: res.liked, count: res.likesCount },
+      }));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'लाइक करने में समस्या आई।');
+    }
+  };
+
+  const handleVideoSurfaceClick = () => {
+    const now = Date.now();
+    if (isDoubleTapEvent(lastTapRef.current, now)) {
+      lastTapRef.current = 0;
+      void handleToggleLike(true);
+      return;
+    }
+    lastTapRef.current = now;
+    setIsPaused((prev) => {
+      const next = !prev;
+      setShowPlayPulse(next ? 'pause' : 'play');
+      setTimeout(() => setShowPlayPulse(null), 500);
+      return next;
+    });
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1 || showComments) return;
+    touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (!touchStartRef.current || showComments) return;
+    const end = e.changedTouches[0];
+    const dir = resolveSwipeDirection(
+      end.clientX - touchStartRef.current.x,
+      end.clientY - touchStartRef.current.y,
+      58
+    );
+    touchStartRef.current = null;
+    if (dir === 'up') goNext();
+    else if (dir === 'down') goPrev();
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (showComments) return;
+    const now = Date.now();
+    if (now - wheelLockRef.current < 420) return;
+    if (Math.abs(e.deltaY) > 36) {
+      wheelLockRef.current = now;
+      if (e.deltaY > 0) goNext();
+      else goPrev();
+    }
+  };
+
+  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const pct = Number(e.target.value);
+    const el = videoRef.current;
+    if (!el || !duration) return;
+    el.currentTime = (pct / 100) * duration;
+    setProgress(pct);
+  };
+
+  const handleOpenComments = async () => {
+    setShowComments(true);
+    if (!currentProfile) return;
+    setLoadingComments(true);
+    try {
+      const res = await apiFetch<{ comments: PostComment[] }>(
+        `/api/posts/${currentVideo.id}/comments`
+      );
+      setComments(res.comments);
+    } catch {
+      // Ignore load error
+    } finally {
+      setLoadingComments(false);
+    }
+  };
+
+  const handleAddComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentProfile) {
+      onRequireAuth?.();
+      return;
+    }
+    const clean = commentText.trim();
+    if (!clean) return;
+    try {
+      const res = await apiFetch<{ comment: PostComment; commentsCount: number }>(
+        `/api/posts/${currentVideo.id}/comments`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ text: clean.slice(0, FIELD_LIMITS.commentMax) }),
+        }
+      );
+      setCommentText('');
+      setComments((prev) => [res.comment, ...prev]);
+      setCommentCountMap((prev) => ({ ...prev, [currentVideo.id]: res.commentsCount }));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'कमेंट भेजने में त्रुटि।');
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    try {
+      const res = await apiFetch<{ commentsCount: number }>(
+        `/api/posts/${currentVideo.id}/comments/${commentId}`,
+        { method: 'DELETE' }
+      );
+      setComments((prev) => prev.filter((c) => c.id !== commentId));
+      setCommentCountMap((prev) => ({ ...prev, [currentVideo.id]: res.commentsCount }));
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleShare = async () => {
+    const shareUrl = buildPostShareLink(currentVideo.id);
+    const shareText = `${currentVideo.authorName} का वीडियो — हमर सुरता:\n${currentVideo.caption}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: 'हमर सुरता Reels',
+          text: shareText,
+          url: shareUrl,
+        });
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
+      }
+      if (currentProfile) {
+        const res = await apiFetch<{ sharesCount: number }>(
+          `/api/posts/${currentVideo.id}/share`,
+          { method: 'POST' }
+        );
+        setShareCountMap((prev) => ({ ...prev, [currentVideo.id]: res.sharesCount }));
+      }
+      showToast('लिंक शेयर व कॉपी हो गया!');
+    } catch {
+      // Share cancelled
+    }
+  };
+
+  const handleDownload = async () => {
+    if (!currentVideo.mediaUrl) return;
+    try {
+      const rawExt = inferSafeExtension(currentVideo.mediaUrl);
+      const safeExt = rawExt && rawExt !== '.bin' ? rawExt : '.mp4';
+      await downloadProtectedFile(currentVideo.mediaUrl, `hamar-surta-${currentVideo.id}${safeExt}`);
+      showToast('वीडियो डाउनलोड शुरू!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'डाउनलोड त्रुटि।');
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[70] bg-black text-white flex flex-col select-none"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Reels वीडियो व्यूअर"
+      data-testid="reels-viewer-modal"
+      onWheel={handleWheel}
+    >
+      {/* Top Minimal Overlay Bar */}
+      <div className="absolute top-0 inset-x-0 z-20 px-4 pt-3 pb-6 bg-gradient-to-b from-black/70 to-transparent flex items-center justify-between gap-3 pointer-events-none">
+        <div className="flex items-center gap-2.5 pointer-events-auto">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="वापस जाएं"
+            className="hs-btn min-h-[42px] min-w-[42px] rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md flex items-center justify-center border border-white/15"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <p className="text-sm font-bold leading-tight">Reels वीडियो</p>
+            <p className="text-[11px] text-white/75 tabular-nums">
+              {activeIndex + 1} / {videos.length} · ऊपर/नीचे स्वाइप करें
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 pointer-events-auto">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !isMuted;
+              setIsMuted(next);
+              onUpdatePref('mutedByDefault', next);
+            }}
+            aria-label={isMuted ? 'आवाज़ चालू करें' : 'म्यूट करें'}
+            className="hs-btn min-h-[42px] min-w-[42px] rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md flex items-center justify-center border border-white/15"
+          >
+            {isMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+          </button>
+
+          <MediaActionsMenu
+            post={currentVideo}
+            currentProfile={currentProfile}
+            isAdmin={isAdmin}
+            isSaved={isSaved}
+            onToggleSave={() => {
+              onToggleSave(currentVideo.id);
+              showToast(isSaved ? 'सेव से हटाया गया।' : 'वीडियो सेव किया गया!');
+            }}
+            onShare={handleShare}
+            onPostUpdated={onPostUpdated}
+            onPostDeleted={(id) => {
+              onPostDeleted?.(id);
+            }}
+            onRequireAuth={onRequireAuth}
+            canDownload={canDownload}
+            isVideo={true}
+            videoQuality={prefs.videoQuality}
+            onChangeVideoQuality={(q: VideoQualitySetting) => onUpdatePref('videoQuality', q)}
+            captionsEnabled={prefs.captionsEnabled}
+            onToggleCaptions={() => onUpdatePref('captionsEnabled', !prefs.captionsEnabled)}
+            variant="darkOverlay"
+            onFeedback={showToast}
+          />
+        </div>
+      </div>
+
+      {/* Main Full-Screen Video Stage */}
+      <div
+        className="relative flex-1 flex items-center justify-center overflow-hidden bg-black touch-pan-x"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        onClick={handleVideoSurfaceClick}
+      >
+        {(!resolvedVideoUrl || buffering) && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/40 pointer-events-none gap-3">
+            <div className="w-12 h-12 rounded-full border-4 border-white/20 border-t-[#D95D24] animate-spin" />
+            <span className="text-xs text-white/80 font-medium">वीडियो लोड हो रहा है...</span>
+          </div>
+        )}
+
+        {resolvedVideoUrl && (
+          <video
+            key={currentVideo.id}
+            ref={videoRef}
+            src={resolvedVideoUrl}
+            playsInline
+            loop
+            muted={isMuted}
+            preload={getVideoPreloadForQuality(prefs.videoQuality)}
+            onCanPlay={() => setBuffering(false)}
+            onWaiting={() => setBuffering(true)}
+            onPlaying={() => setBuffering(false)}
+            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+            onTimeUpdate={(e) => {
+              const cur = e.currentTarget.currentTime || 0;
+              const dur = e.currentTarget.duration || 0;
+              setCurrentTime(cur);
+              setProgress(dur > 0 ? (cur / dur) * 100 : 0);
+            }}
+            className="w-full h-full max-h-[100dvh] object-contain"
+          />
+        )}
+
+        {/* Double-tap heart burst */}
+        {heartBurst && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
+            <Heart className="w-28 h-28 text-red-500 fill-red-500 hs-heart-burst drop-shadow-2xl" />
+          </div>
+        )}
+
+        {/* Tap pause/play pulse */}
+        {showPlayPulse && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
+            <div className="w-16 h-16 rounded-full bg-black/55 backdrop-blur-md flex items-center justify-center border border-white/20">
+              {showPlayPulse === 'pause' ? (
+                <Pause className="w-7 h-7 text-white" />
+              ) : (
+                <Play className="w-7 h-7 text-white ml-1" />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Optional subtle privacy watermark */}
+        {prefs.showPrivacyWatermark && (
+          <div className="absolute top-20 left-4 z-10 pointer-events-none text-[11px] font-semibold text-white/35">
+            हमर सुरता · @{currentVideo.authorUsername}
+          </div>
+        )}
+
+        {/* Toast Feedback */}
+        {statusToast && (
+          <div className="absolute top-20 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-black/75 backdrop-blur-md text-xs font-semibold text-white border border-white/15 shadow-xl pointer-events-none">
+            {statusToast}
+          </div>
+        )}
+
+        {/* Right Desktop/Mobile Prev-Next quick buttons */}
+        {videos.length > 1 && (
+          <div className="hidden sm:flex flex-col gap-2 absolute left-4 top-1/2 -translate-y-1/2 z-20">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                goPrev();
+              }}
+              aria-label="पिछला वीडियो"
+              className="hs-btn min-h-[42px] min-w-[42px] rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md border border-white/15 flex items-center justify-center"
+            >
+              <ChevronUp className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                goNext();
+              }}
+              aria-label="अगला वीडियो"
+              className="hs-btn min-h-[42px] min-w-[42px] rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md border border-white/15 flex items-center justify-center"
+            >
+              <ChevronDown className="w-5 h-5" />
+            </button>
+          </div>
+        )}
+
+        {/* Right-Side Instagram Reels Action Rail */}
+        <div
+          className="absolute right-3 bottom-24 z-20 flex flex-col items-center gap-3.5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => void handleToggleLike(false)}
+            aria-label="लाइक करें"
+            className="hs-btn flex flex-col items-center gap-1"
+          >
+            <span
+              className={`w-12 h-12 rounded-full backdrop-blur-md flex items-center justify-center border border-white/15 shadow-lg ${
+                likedState.liked ? 'bg-red-600 text-white hs-like-pop' : 'bg-black/45 text-white'
+              }`}
+            >
+              <Heart className={`w-6 h-6 ${likedState.liked ? 'fill-current' : ''}`} />
+            </span>
+            <span className="text-[11px] font-bold tabular-nums drop-shadow">{likedState.count}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenComments}
+            aria-label="कमेंट देखें"
+            className="hs-btn flex flex-col items-center gap-1"
+          >
+            <span className="w-12 h-12 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center border border-white/15 shadow-lg">
+              <MessageCircle className="w-6 h-6" />
+            </span>
+            <span className="text-[11px] font-bold tabular-nums drop-shadow">{commentsCount}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleShare}
+            aria-label="शेयर करें"
+            className="hs-btn flex flex-col items-center gap-1"
+          >
+            <span className="w-12 h-12 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center border border-white/15 shadow-lg">
+              <Share2 className="w-5 h-5" />
+            </span>
+            <span className="text-[11px] font-bold tabular-nums drop-shadow">{sharesCount}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onToggleSave(currentVideo.id);
+              showToast(isSaved ? 'सेव से हटाया गया।' : 'वीडियो सेव किया गया!');
+            }}
+            aria-label={isSaved ? 'सेव से हटाएं' : 'सेव करें'}
+            className="hs-btn flex flex-col items-center gap-1"
+          >
+            <span
+              className={`w-12 h-12 rounded-full backdrop-blur-md flex items-center justify-center border border-white/15 shadow-lg ${
+                isSaved ? 'bg-[#D95D24] text-white' : 'bg-black/45 text-white'
+              }`}
+            >
+              <Bookmark className={`w-5 h-5 ${isSaved ? 'fill-current' : ''}`} />
+            </span>
+            <span className="text-[10px] font-semibold drop-shadow">
+              {isSaved ? 'सेव्ड' : 'सेव'}
+            </span>
+          </button>
+
+          {canDownload && currentVideo.mediaUrl && (
+            <button
+              type="button"
+              onClick={handleDownload}
+              aria-label="डाउनलोड करें"
+              className="hs-btn flex flex-col items-center gap-1"
+            >
+              <span className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center border border-white/15 shadow-lg">
+                <Download className="w-5 h-5" />
+              </span>
+            </button>
+          )}
+        </div>
+
+        {/* Bottom Caption & Progress Bar */}
+        <div
+          className="absolute bottom-0 inset-x-0 z-20 px-4 pb-4 pt-12 bg-gradient-to-t from-black/85 via-black/40 to-transparent space-y-2.5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="pr-16 space-y-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenUserProfile(currentVideo.authorId);
+              }}
+              className="flex items-center gap-2.5 text-left"
+            >
+              <div className="w-9 h-9 rounded-full overflow-hidden bg-[#D95D24] border border-white/40 shrink-0 flex items-center justify-center text-xs font-bold">
+                {currentVideo.authorAvatar ? (
+                  <ResolvedImg
+                    src={currentVideo.authorAvatar}
+                    alt={currentVideo.authorName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  currentVideo.authorName.slice(0, 1)
+                )}
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold leading-tight truncate drop-shadow">
+                  {currentVideo.authorName}
+                </p>
+                <p className="text-[11px] text-white/75 truncate">
+                  {formatHindiDateTime(currentVideo.createdAtMs)}
+                  {currentVideo.chhattisgarhCategory
+                    ? ` · ${currentVideo.chhattisgarhCategory}`
+                    : ''}
+                </p>
+              </div>
+            </button>
+
+            {prefs.captionsEnabled && currentVideo.caption && (
+              <p className="text-xs sm:text-sm text-white/95 line-clamp-2 leading-relaxed drop-shadow">
+                {currentVideo.caption}
+              </p>
+            )}
+          </div>
+
+          {/* Seekable Progress Bar */}
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setIsPaused((p) => !p)}
+              aria-label={isPaused ? 'प्ले करें' : 'पॉज़ करें'}
+              className="text-white shrink-0 p-1"
+            >
+              {isPaused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4" />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={0.1}
+              value={progress}
+              onChange={handleSeek}
+              aria-label="वीडियो प्रोग्रेस बार"
+              className="flex-1 h-1.5 accent-[#D95D24] cursor-pointer rounded-full"
+            />
+            <span className="text-[11px] font-medium tabular-nums text-white/80 shrink-0 min-w-[70px] text-right">
+              {formatPlaybackTime(currentTime)} / {formatPlaybackTime(duration)}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Slide-up Comments Drawer */}
+      {showComments && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/50 flex items-end sm:items-center justify-center"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowComments(false);
+          }}
+        >
+          <div className="hs-modal-pop bg-white dark:bg-[#171A21] text-slate-900 dark:text-white rounded-t-3xl sm:rounded-3xl w-full max-w-md max-h-[72vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-bold tabular-nums">कमेंट्स ({commentsCount})</h3>
+              <button
+                type="button"
+                onClick={() => setShowComments(false)}
+                className="hs-btn min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {loadingComments ? (
+                <div className="space-y-2.5">
+                  <div className="h-12 rounded-xl hs-skeleton" />
+                  <div className="h-12 rounded-xl hs-skeleton" />
+                </div>
+              ) : comments.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-6">
+                  अभी कोई कमेंट नहीं है। पहला कमेंट करें!
+                </p>
+              ) : (
+                comments.map((c) => (
+                  <div
+                    key={c.id}
+                    className="flex items-start justify-between gap-2 text-xs bg-slate-50 dark:bg-[#11141B] rounded-xl p-3"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-bold mr-1.5">{c.authorName}</span>
+                      <span className="text-slate-700 dark:text-slate-300 break-words">{c.text}</span>
+                    </div>
+                    {currentProfile && (c.authorId === currentProfile.uid || isAdmin) && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteComment(c.id)}
+                        aria-label="कमेंट हटाएं"
+                        className="text-slate-400 hover:text-red-500 shrink-0 p-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="p-3 border-t border-slate-200 dark:border-slate-800">
+              {currentProfile ? (
+                <form onSubmit={handleAddComment} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={commentText}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    maxLength={FIELD_LIMITS.commentMax}
+                    placeholder="कमेंट लिखें..."
+                    className="flex-1 min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm"
+                  />
+                  <button
+                    type="submit"
+                    aria-label="कमेंट भेजें"
+                    className="hs-btn min-h-[42px] min-w-[42px] rounded-xl bg-[#D95D24] text-white flex items-center justify-center shadow-sm"
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onRequireAuth?.()}
+                  className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#D95D24]"
+                >
+                  कमेंट लिखने के लिए लॉगिन करें
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

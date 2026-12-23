@@ -8,31 +8,57 @@ import {
   type PostItem,
   type UserPublic,
 } from '../types';
+import {
+  loadLocalTrashEntries,
+  loadMediaPreferences,
+  loadSavedPostIds,
+  type MediaPreferences,
+  updateMediaPreference,
+  getVideoQualityLabel,
+  type VideoQualitySetting,
+} from '../utils/mediaHub';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { PostCard } from './PostCard';
 import { ResolvedImg } from './ResolvedMedia';
 import {
+  AlertCircle,
+  ArrowLeft,
+  Bookmark,
   Camera,
+  Check,
   Edit3,
   KeyRound,
   LogOut,
-  Trash2,
   MapPin,
   Phone,
-  Check,
-  AlertCircle,
-  ArrowLeft,
+  RotateCcw,
+  Shield,
   ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
 } from 'lucide-react';
 
 interface ProfileViewProps {
   profile: UserPublic;
   currentProfile: UserPublic | null;
   posts: PostItem[];
+  deletedPosts?: PostItem[];
   isAdmin: boolean;
+  savedIds?: ReadonlySet<string>;
+  mediaPrefs?: MediaPreferences;
+  canDownload?: boolean;
+  onToggleSave?: (postId: string) => void;
+  onUpdateMediaPref?: <K extends keyof MediaPreferences>(
+    key: K,
+    value: MediaPreferences[K]
+  ) => void;
   onBackToOwnProfile?: () => void;
   onOpenUserProfile: (uid: string) => void;
   onProfileUpdated: () => void;
-  onPostDeleted: (postId: string) => void;
+  onPostDeleted: (postId: string, snapshot?: PostItem) => void;
+  onPostUpdated?: (updated: PostItem) => void;
+  onRestorePost?: (post: PostItem) => Promise<void> | void;
+  onPermanentDeletePost?: (post: PostItem) => Promise<void> | void;
   onLogout: () => void;
   onRequireAuth?: () => void;
   onOpenQr?: (post: PostItem) => void;
@@ -42,17 +68,54 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   currentProfile,
   posts,
+  deletedPosts = [],
   isAdmin,
+  savedIds: controlledSavedIds,
+  mediaPrefs: controlledPrefs,
+  canDownload = true,
+  onToggleSave,
+  onUpdateMediaPref,
   onBackToOwnProfile,
   onOpenUserProfile,
   onProfileUpdated,
   onPostDeleted,
+  onPostUpdated,
+  onRestorePost,
+  onPermanentDeletePost,
   onLogout,
   onRequireAuth,
   onOpenQr,
 }) => {
   const isOwn = Boolean(currentProfile && profile.uid === currentProfile.uid);
-  const userPosts = posts.filter((p) => p.authorId === profile.uid);
+  const userPosts = posts.filter((p) => p.authorId === profile.uid && p.status !== 'removed');
+  const [profileTab, setProfileTab] = useState<'posts' | 'saved' | 'trash' | 'privacy'>('posts');
+  const [permanentDeleteTarget, setPermanentDeleteTarget] = useState<PostItem | null>(null);
+  const [localPrefs, setLocalPrefs] = useState<MediaPreferences>(() => loadMediaPreferences());
+
+  const activeSavedIds = controlledSavedIds ?? loadSavedPostIds(currentProfile?.uid);
+  const activePrefs = controlledPrefs ?? localPrefs;
+  const savedPosts = posts.filter((p) => p.status !== 'removed' && activeSavedIds.has(p.id));
+  const localTrash = loadLocalTrashEntries().map((e) => e.post);
+  const trashMap = new Map<string, PostItem>();
+  for (const dp of deletedPosts) {
+    if (isAdmin || dp.authorId === currentProfile?.uid) {
+      trashMap.set(dp.id, dp);
+    }
+  }
+  for (const lp of localTrash) {
+    if (!trashMap.has(lp.id) && (isAdmin || lp.authorId === currentProfile?.uid)) {
+      trashMap.set(lp.id, lp);
+    }
+  }
+  const trashPosts = Array.from(trashMap.values());
+
+  const updatePref = <K extends keyof MediaPreferences>(key: K, value: MediaPreferences[K]) => {
+    if (onUpdateMediaPref) {
+      onUpdateMediaPref(key, value);
+      return;
+    }
+    setLocalPrefs(updateMediaPreference(key, value));
+  };
 
   const [editing, setEditing] = useState(false);
   const [displayName, setDisplayName] = useState(profile.displayName);
@@ -438,28 +501,270 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         )}
       </div>
 
-      {/* User's Posts */}
+      {/* Profile Content Tabs */}
       <div className="space-y-4">
-        <h3 className="text-base font-bold">पोस्ट ({userPosts.length})</h3>
-        {userPosts.length === 0 ? (
-          <div className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500">
-            अभी तक कोई पोस्ट साझा नहीं की गई है।
+        <div
+          className="flex items-center gap-1 p-1 bg-white/90 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800 rounded-xl overflow-x-auto no-scrollbar"
+          role="tablist"
+          aria-label="प्रोफ़ाइल अनुभाग"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={profileTab === 'posts'}
+            onClick={() => setProfileTab('posts')}
+            className={`hs-btn flex-1 min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums ${
+              profileTab === 'posts'
+                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            पोस्ट ({userPosts.length})
+          </button>
+          {isOwn && (
+            <>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={profileTab === 'saved'}
+                onClick={() => setProfileTab('saved')}
+                className={`hs-btn flex-1 min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 tabular-nums ${
+                  profileTab === 'saved'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Bookmark className="w-3.5 h-3.5" />
+                सेव्ड ({savedPosts.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={profileTab === 'trash'}
+                data-testid="profile-trash-tab"
+                onClick={() => setProfileTab('trash')}
+                className={`hs-btn flex-1 min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 tabular-nums ${
+                  profileTab === 'trash'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                हटाए गए ({trashPosts.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={profileTab === 'privacy'}
+                onClick={() => setProfileTab('privacy')}
+                className={`hs-btn flex-1 min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 ${
+                  profileTab === 'privacy'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                मीडिया सेटिंग
+              </button>
+            </>
+          )}
+        </div>
+
+        {profileTab === 'posts' && (
+          userPosts.length === 0 ? (
+            <div className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500">
+              अभी तक कोई पोस्ट साझा नहीं की गई है।
+            </div>
+          ) : (
+            userPosts.map((post) => (
+              <PostCard
+                key={post.id}
+                post={post}
+                currentProfile={currentProfile}
+                isAdmin={isAdmin}
+                canDownload={canDownload}
+                isSaved={activeSavedIds.has(post.id)}
+                mediaPrefs={activePrefs}
+                onToggleSave={onToggleSave}
+                onUpdateMediaPref={updatePref}
+                onOpenUserProfile={onOpenUserProfile}
+                onPostDeleted={(id) => onPostDeleted(id, post)}
+                onPostUpdated={onPostUpdated}
+                onRequireAuth={onRequireAuth}
+                onOpenQr={onOpenQr}
+              />
+            ))
+          )
+        )}
+
+        {isOwn && profileTab === 'saved' && (
+          savedPosts.length === 0 ? (
+            <div className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500 space-y-2">
+              <Bookmark className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />
+              <p>अभी कोई पोस्ट सेव नहीं की गई है। किसी भी फ़ोटो या वीडियो पर सेव बटन दबाएं!</p>
+            </div>
+          ) : (
+            savedPosts.map((post) => (
+              <PostCard
+                key={post.id}
+                post={post}
+                currentProfile={currentProfile}
+                isAdmin={isAdmin}
+                canDownload={canDownload}
+                isSaved={true}
+                mediaPrefs={activePrefs}
+                onToggleSave={onToggleSave}
+                onUpdateMediaPref={updatePref}
+                onOpenUserProfile={onOpenUserProfile}
+                onPostDeleted={(id) => onPostDeleted(id, post)}
+                onPostUpdated={onPostUpdated}
+                onRequireAuth={onRequireAuth}
+                onOpenQr={onOpenQr}
+              />
+            ))
+          )
+        )}
+
+        {isOwn && profileTab === 'trash' && (
+          trashPosts.length === 0 ? (
+            <div className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500 space-y-2">
+              <RotateCcw className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />
+              <p>हाल ही में हटाया गया कोई कंटेंट नहीं है। गलती से हटाई पोस्ट यहाँ से वापस लाई जा सकती है।</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {trashPosts.map((item) => (
+                <div
+                  key={item.id}
+                  className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {item.caption || `${item.authorName} की पोस्ट`}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {item.authorName} · {item.mediaType === 'video' ? 'वीडियो' : item.mediaType === 'photo' ? 'फ़ोटो' : item.mediaType === 'audio' ? 'ऑडियो' : 'टेक्स्ट'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onRestorePost?.(item)}
+                      className="hs-btn min-h-[40px] px-3.5 rounded-xl bg-[#146C53] text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      वापस लाएं (Restore)
+                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setPermanentDeleteTarget(item)}
+                        className="hs-btn min-h-[40px] px-3 rounded-xl border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 text-xs font-semibold flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        स्थायी हटाएं
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        )}
+
+        {isOwn && profileTab === 'privacy' && (
+          <div className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 shadow-sm">
+            <div className="flex items-center gap-2">
+              <Shield className="w-5 h-5 text-[#146C53]" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  मीडिया, वीडियो और प्राइवेसी सेटिंग
+                </h3>
+                <p className="text-xs text-slate-500">
+                  ये सेटिंग्स आपके सभी फ़ोटो व Reels वीडियो व्यूअर पर लागू होती हैं।
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-sm">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="font-semibold text-xs sm:text-sm">डिफ़ॉल्ट वीडियो क्वालिटी</p>
+                  <p className="text-[11px] text-slate-500">धीमे नेटवर्क के लिए डेटा सेवर (480p) चुनें</p>
+                </div>
+                <select
+                  value={activePrefs.videoQuality}
+                  onChange={(e) => updatePref('videoQuality', e.target.value as VideoQualitySetting)}
+                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs font-semibold"
+                >
+                  {(['auto', '1080p', '720p', '480p'] as VideoQualitySetting[]).map((q) => (
+                    <option key={q} value={q}>
+                      {getVideoQualityLabel(q)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {[
+                {
+                  key: 'captionsEnabled' as const,
+                  title: 'वीडियो कैप्शन दिखाएं',
+                  desc: 'Reels और वीडियो में कैप्शन चालू या बंद करें',
+                },
+                {
+                  key: 'autoPlayReels' as const,
+                  title: 'Reels अपने आप प्ले हों',
+                  desc: 'स्वाइप करते ही अगला वीडियो अपने आप शुरू हो',
+                },
+                {
+                  key: 'allowScreenshotNormal' as const,
+                  title: 'स्क्रीनशॉट सामान्य रखें',
+                  desc: 'सार्वजनिक मीडिया देखते समय सामान्य स्क्रीनशॉट की सुविधा उपलब्ध रहे',
+                },
+                {
+                  key: 'showPrivacyWatermark' as const,
+                  title: 'प्राइवेसी वॉटरमार्क दिखाएं',
+                  desc: 'मीडिया व्यूअर पर हल्का "हमर सुरता · @username" चिह्न दिखाएं',
+                },
+              ].map((opt) => (
+                <label
+                  key={opt.key}
+                  className="flex items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800/70 cursor-pointer"
+                >
+                  <div>
+                    <p className="font-semibold text-xs sm:text-sm">{opt.title}</p>
+                    <p className="text-[11px] text-slate-500">{opt.desc}</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(activePrefs[opt.key])}
+                    onChange={(e) => updatePref(opt.key, e.target.checked)}
+                    className="w-5 h-5 accent-[#D95D24] shrink-0"
+                  />
+                </label>
+              ))}
+            </div>
+
+            <p className="text-[11px] text-slate-500 bg-slate-50 dark:bg-[#11141B] rounded-xl p-3 leading-relaxed">
+              गोपनीयता नोट: निजी वॉल्ट (Private Gallery) की सामग्री केवल आपके द्वारा अनुमत सदस्यों को ही दिखाई देती है और बिना अनुमति सार्वजनिक नहीं होती। सामान्य वेब ब्राउज़र सिस्टम-स्तर के स्क्रीनशॉट को पूरी तरह ब्लॉक नहीं कर सकते।
+            </p>
           </div>
-        ) : (
-          userPosts.map((post) => (
-            <PostCard
-              key={post.id}
-              post={post}
-              currentProfile={currentProfile}
-              isAdmin={isAdmin}
-              onOpenUserProfile={onOpenUserProfile}
-              onPostDeleted={onPostDeleted}
-              onRequireAuth={onRequireAuth}
-              onOpenQr={onOpenQr}
-            />
-          ))
         )}
       </div>
+
+      {permanentDeleteTarget && (
+        <ConfirmDeleteModal
+          title="स्थायी रूप से हटाएं?"
+          itemLabel={permanentDeleteTarget.caption.slice(0, 60) || permanentDeleteTarget.authorName}
+          isPermanent={true}
+          requireDoubleConfirm={false}
+          onCancel={() => setPermanentDeleteTarget(null)}
+          onConfirm={async () => {
+            await onPermanentDeletePost?.(permanentDeleteTarget);
+            setPermanentDeleteTarget(null);
+          }}
+        />
+      )}
     </div>
   );
 };

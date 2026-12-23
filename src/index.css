@@ -36,6 +36,91 @@
   scrollbar-width: none;
 }
 
+@keyframes hs-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.hs-skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(148, 163, 184, 0.14) 25%,
+    rgba(148, 163, 184, 0.28) 50%,
+    rgba(148, 163, 184, 0.14) 75%
+  );
+  background-size: 200% 100%;
+  animation: hs-shimmer 1.35s ease-in-out infinite;
+}
+
+@keyframes hs-heart-burst {
+  0% {
+    transform: scale(0.35);
+    opacity: 0;
+  }
+  30% {
+    transform: scale(1.22);
+    opacity: 1;
+  }
+  65% {
+    transform: scale(0.95);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+.hs-heart-burst {
+  animation: hs-heart-burst 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes hs-like-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.28);
+  }
+  70% {
+    transform: scale(0.92);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.hs-like-pop {
+  animation: hs-like-pop 0.32s ease-out;
+}
+
+@keyframes hs-modal-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.hs-modal-pop {
+  animation: hs-modal-pop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hs-btn {
+  transition: transform 140ms ease, box-shadow 180ms ease, background-color 160ms ease, opacity 160ms ease;
+}
+
+.hs-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

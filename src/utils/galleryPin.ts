@@ -141,3 +141,17 @@ export function addHiddenBundledId(id: string): Set<string> {
   }
   return next;
 }
+
+export function removeHiddenBundledId(id: string): Set<string> {
+  const next = loadHiddenBundledIds();
+  next.delete(id);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(GALLERY_HIDDEN_SEEDS_KEY, JSON.stringify(Array.from(next)));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return next;
+}
+
