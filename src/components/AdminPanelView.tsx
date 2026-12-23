@@ -116,6 +116,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   >('overview');
 
   const [admissions, setAdmissions] = useState<AdmissionRequestItem[]>([]);
+  const [admissionCategory, setAdmissionCategory] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const [users, setUsers] = useState<UserPublic[]>([]);
   const [pendingPosts, setPendingPosts] = useState<PostItem[]>([]);
   const [posts, setPosts] = useState<PostItem[]>([]);
@@ -204,6 +205,39 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   useEffect(() => {
     loadAdminData();
+  }, []);
+
+  // Real-time live admission request updates from any device without page refresh
+  useEffect(() => {
+    const onAdmissionSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        items?: AdmissionRequestItem[];
+        newPendingNames?: string[];
+      }>).detail;
+      if (!detail?.items) return;
+      const incomingItems = detail.items;
+      setAdmissions((prev) => {
+        const prevMap = new Map(prev.map((p) => [p.uid, p]));
+        const seen = new Set<string>();
+        const merged: AdmissionRequestItem[] = [];
+        for (const item of incomingItems) {
+          if (seen.has(item.uid)) continue;
+          seen.add(item.uid);
+          const existing = prevMap.get(item.uid);
+          merged.push({
+            ...item,
+            mobile: item.mobile || existing?.mobile || '',
+            permissions: existing?.permissions || item.permissions,
+          });
+        }
+        return merged.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+      });
+      if (detail.newPendingNames && detail.newPendingNames.length > 0) {
+        showNotice(`नया एडमिशन अनुरोध आया: ${detail.newPendingNames.join(', ')}`);
+      }
+    };
+    window.addEventListener('hs:admission-sync', onAdmissionSync);
+    return () => window.removeEventListener('hs:admission-sync', onAdmissionSync);
   }, []);
 
   const updatePermDraft = (uid: string, key: keyof UserPermissions, value: boolean) => {
@@ -437,7 +471,25 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
-  const pendingAdmissionsCount = admissions.filter((a) => a.status === 'pending').length;
+  const dedupedAdmissions = useMemo(() => {
+    const seen = new Set<string>();
+    return admissions.filter((a) => {
+      if (!a.uid || seen.has(a.uid)) return false;
+      seen.add(a.uid);
+      return true;
+    });
+  }, [admissions]);
+  const pendingAdmissions = useMemo(() => dedupedAdmissions.filter((a) => a.status === 'pending'), [dedupedAdmissions]);
+  const approvedAdmissions = useMemo(() => dedupedAdmissions.filter((a) => a.status === 'approved'), [dedupedAdmissions]);
+  const rejectedAdmissions = useMemo(() => dedupedAdmissions.filter((a) => a.status === 'rejected'), [dedupedAdmissions]);
+  const visibleAdmissions =
+    admissionCategory === 'pending'
+      ? pendingAdmissions
+      : admissionCategory === 'approved'
+        ? approvedAdmissions
+        : rejectedAdmissions;
+
+  const pendingAdmissionsCount = pendingAdmissions.length;
   const pendingItemsCount = pendingPosts.length + pendingLinks.length;
   const openReportsCount = reports.filter((r) => r.status === 'open').length;
   const memberUsers = useMemo(() => users.filter((u) => u.role !== 'admitter'), [users]);
@@ -778,86 +830,125 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           </div>
         </div>
       ) : tab === 'admissions' ? (
-        /* SECTION 2: ADMISSION QUEUE */
-        <div className="bg-white/92 dark:bg-[#171A21]/92 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
-          {admissions.length === 0 ? (
-            <p className="p-8 text-center text-sm text-slate-500">
-              अभी कोई एडमिशन अनुरोध नहीं है। नए यूजर के अनुरोध यहाँ तुरंत दिखेंगे।
-            </p>
-          ) : (
-            admissions.map((req) => {
-              const perms = permDrafts[req.uid] || normalizePermissions(req.permissions, DEFAULT_USER_PERMISSIONS);
-              return (
-                <div key={req.uid} className="p-4 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-sm font-semibold">
-                        {req.displayName}{' '}
-                        <span className="text-xs text-slate-500 font-normal">
-                          @{req.username} · {req.mobile} · {req.city}
-                        </span>
-                      </p>
-                      <p className="text-xs text-slate-600 dark:text-slate-400">{req.reason}</p>
-                      <p className="text-[11px] font-semibold text-[#D95D24]">
-                        स्थिति:{' '}
-                        {req.status === 'approved'
-                          ? 'स्वीकृत (Admitted)'
-                          : req.status === 'rejected'
-                            ? 'रोका गया'
-                            : 'प्रतीक्षारत (Pending)'}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => applyPermPreset(req.uid, 'view_only')}
-                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
-                      >
-                        केवल दर्शक
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyPermPreset(req.uid, 'full_creator')}
-                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
-                      >
-                        पूर्ण रचनाकार
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleUserApproval(req.uid, true, perms)}
-                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#146C53] text-white text-xs font-semibold flex items-center gap-1"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        एडमिट करें (Admit)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleUserApproval(req.uid, false)}
-                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1"
-                      >
-                        <XCircle className="w-3.5 h-3.5 text-red-500" />
-                        रोकें
-                      </button>
-                    </div>
-                  </div>
+        /* SECTION 2: ADMISSION QUEUE — 3 CATEGORIES (Pending / Approved / Rejected) */
+        <div className="space-y-3">
+          <div className="grid grid-cols-3 gap-1.5 p-1.5 bg-white/92 dark:bg-[#171A21]/92 border border-slate-200 dark:border-slate-800 rounded-2xl">
+            {(
+              [
+                { id: 'pending' as const, label: `प्रतीक्षारत (${pendingAdmissions.length})`, activeClass: 'bg-[#D95D24] text-white' },
+                { id: 'approved' as const, label: `स्वीकृत (${approvedAdmissions.length})`, activeClass: 'bg-[#146C53] text-white' },
+                { id: 'rejected' as const, label: `अस्वीकृत (${rejectedAdmissions.length})`, activeClass: 'bg-red-600 text-white' },
+              ]
+            ).map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setAdmissionCategory(cat.id)}
+                className={`min-h-[42px] px-2 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
+                  admissionCategory === cat.id
+                    ? `${cat.activeClass} shadow-sm`
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
 
-                  <div className="flex flex-wrap gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-                    {PERMISSION_ITEMS.map((pItem) => (
-                      <label key={pItem.key} className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(perms[pItem.key])}
-                          onChange={(e) => updatePermDraft(req.uid, pItem.key, e.target.checked)}
-                          className="w-3.5 h-3.5 accent-[#146C53]"
-                        />
-                        <span>{pItem.label}</span>
-                      </label>
-                    ))}
+          <div className="bg-white/92 dark:bg-[#171A21]/92 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+            {visibleAdmissions.length === 0 ? (
+              <p className="p-8 text-center text-sm text-slate-500">
+                {admissionCategory === 'pending'
+                  ? 'अभी कोई प्रतीक्षारत अनुरोध नहीं है। दूसरे मोबाइल से नया अनुरोध आते ही यहाँ लाइव दिखेगा।'
+                  : admissionCategory === 'approved'
+                    ? 'अभी इस श्रेणी में कोई स्वीकृत अनुरोध नहीं है।'
+                    : 'अभी इस श्रेणी में कोई अस्वीकृत या रोका गया अनुरोध नहीं है।'}
+              </p>
+            ) : (
+              visibleAdmissions.map((req) => {
+                const perms = permDrafts[req.uid] || normalizePermissions(req.permissions, DEFAULT_USER_PERMISSIONS);
+                const statusLabel =
+                  req.status === 'approved'
+                    ? 'स्वीकृत (Approved)'
+                    : req.status === 'rejected'
+                      ? 'अस्वीकृत / रोका गया (Rejected)'
+                      : 'प्रतीक्षारत (Pending)';
+                const statusColor =
+                  req.status === 'approved'
+                    ? 'text-[#146C53] dark:text-emerald-400'
+                    : req.status === 'rejected'
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-[#D95D24] dark:text-amber-400';
+
+                return (
+                  <div key={req.uid} className="p-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                          {req.displayName}{' '}
+                          <span className="text-xs text-slate-500 font-normal">
+                            @{req.username} {req.mobile ? `· ${req.mobile}` : ''} · {req.city || 'छत्तीसगढ़'}
+                          </span>
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{req.reason}</p>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span className={`font-semibold ${statusColor}`}>स्थिति: {statusLabel}</span>
+                          <span>ID: {req.uid.slice(0, 10)}</span>
+                          <span>{formatHindiDateTime(req.updatedAtMs || req.createdAtMs)}</span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => applyPermPreset(req.uid, 'view_only')}
+                          className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          केवल दर्शक
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyPermPreset(req.uid, 'full_creator')}
+                          className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          पूर्ण रचनाकार
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUserApproval(req.uid, true, perms)}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#146C53] text-white text-xs font-semibold flex items-center gap-1 hover:bg-[#0f5a44]"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          स्वीकार करें
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUserApproval(req.uid, false)}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1 hover:bg-red-50 dark:hover:bg-red-950/30"
+                        >
+                          <XCircle className="w-3.5 h-3.5 text-red-500" />
+                          अस्वीकार करें
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                      {PERMISSION_ITEMS.map((pItem) => (
+                        <label key={pItem.key} className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(perms[pItem.key])}
+                            onChange={(e) => updatePermDraft(req.uid, pItem.key, e.target.checked)}
+                            className="w-3.5 h-3.5 accent-[#146C53]"
+                          />
+                          <span>{pItem.label}</span>
+                        </label>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              );
-            })
-          )}
+                );
+              })
+            )}
+          </div>
         </div>
       ) : tab === 'members' ? (
         /* SECTION 3: MEMBERS SECURITY, BLOCK/UNBLOCK, PERMISSIONS, PASSWORD RESET */

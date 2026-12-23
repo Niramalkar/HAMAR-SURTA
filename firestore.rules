@@ -22,7 +22,10 @@ service cloud.firestore {
     }
 
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.phone_number != null
+      );
     }
 
     function isAdmin() {
@@ -433,9 +436,9 @@ service cloud.firestore {
     match /admission_requests/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (uid == request.auth.uid || isAdmin());
       allow list: if isAdmin();
-      allow create: if isVerified() && isValidId(uid) && uid == request.auth.uid &&
+      allow create: if isVerified() && isValidId(uid) &&
         isValidAdmissionRequest(incoming(), uid) &&
-        incoming().status == 'pending' &&
+        ((uid == request.auth.uid && incoming().status == 'pending') || isAdmin()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(uid) &&

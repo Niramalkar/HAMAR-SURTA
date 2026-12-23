@@ -240,6 +240,7 @@ function MainApp() {
   // Auth & Feed state
   const [profile, setProfile] = useState<UserPublic | null>(null);
   const [feedApproved, setFeedApproved] = useState<boolean>(false);
+  const [pendingAdmissionsCount, setPendingAdmissionsCount] = useState<number>(0);
   const isAdmin = profile?.role === 'admitter';
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
@@ -518,9 +519,10 @@ function MainApp() {
     };
   }, [handleLogout]);
 
-  // Live SSE real-time stream (updates background/settings, admission/block status, and feed live)
+  // Live SSE / Firestore real-time stream (updates settings, admission/block status, Admin requests & feed live)
   useEffect(() => {
     const closeStream = openLiveEventStream({
+      isAdmin,
       onConnected: (payload) => {
         if (payload.appSettings) setAppSettings(payload.appSettings);
       },
@@ -559,6 +561,25 @@ function MainApp() {
           loadAllData();
         }
       },
+      onAdmissionUpdated: ({ pendingCount, newPendingNames }) => {
+        setPendingAdmissionsCount(pendingCount);
+        if (newPendingNames && newPendingNames.length > 0) {
+          setUndoToast({
+            message: `नया सदस्य अनुरोध आया: ${newPendingNames.join(', ')}`,
+          });
+          setTimeout(() => setUndoToast(null), 4000);
+        }
+      },
+      onAdmissionStatusChanged: (status) => {
+        if (status === 'approved') {
+          setUndoToast({ message: 'बधाई हो! आपका एडमिशन एडमिटर द्वारा स्वीकार कर लिया गया।' });
+          setTimeout(() => setUndoToast(null), 4500);
+          loadAllData();
+        } else if (status === 'rejected') {
+          setUndoToast({ message: 'आपका एडमिशन अनुरोध अभी एडमिटर द्वारा रोका गया है।' });
+          setTimeout(() => setUndoToast(null), 4500);
+        }
+      },
       onFeedUpdated: () => {
         if (profile?.uid && !profile.isBlocked) {
           loadAllData();
@@ -566,7 +587,7 @@ function MainApp() {
       },
     });
     return closeStream;
-  }, [profile?.uid, profile?.isBlocked, loadAllData]);
+  }, [profile?.uid, profile?.isBlocked, isAdmin, loadAllData]);
 
   // Global Audio Element bindings
   useEffect(() => {
@@ -973,7 +994,12 @@ function MainApp() {
   ];
 
   if (isAdmin) {
-    navItems.push({ id: 'admin', label: 'एडमिटर नियंत्रण', icon: ShieldCheck });
+    navItems.push({
+      id: 'admin',
+      label: 'एडमिटर नियंत्रण',
+      icon: ShieldCheck,
+      badge: pendingAdmissionsCount,
+    });
   }
 
   const inspectedProfile =
@@ -1049,6 +1075,11 @@ function MainApp() {
               >
                 <ShieldCheck className="w-4 h-4" />
                 <span>एडमिटर</span>
+                {pendingAdmissionsCount > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#D95D24] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {pendingAdmissionsCount}
+                  </span>
+                )}
               </button>
             )}
             <button

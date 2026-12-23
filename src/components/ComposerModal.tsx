@@ -83,6 +83,20 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
   const [error, setError] = useState('');
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -376,10 +390,26 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
               </div>
             )}
 
-            {error && (
-              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs flex items-start gap-2">
+            {!isOnline && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                <span>{error}</span>
+                <span>इंटरनेट कनेक्शन बंद है। नेटवर्क जुड़ने पर नीचे "प्रकाशित करें" दबाकर दोबारा अपलोड करें।</span>
+              </div>
+            )}
+
+            {error && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                  <span>{error}</span>
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting || !isOnline}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-red-600 text-white text-[11px] font-semibold disabled:opacity-60"
+                >
+                  पुनः अपलोड करें (Retry)
+                </button>
               </div>
             )}
 

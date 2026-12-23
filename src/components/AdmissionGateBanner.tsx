@@ -29,7 +29,36 @@ export const AdmissionGateBanner: React.FC<AdmissionGateBannerProps> = ({
         }
       })
       .catch(() => {});
-  }, [profile.uid]);
+
+    const onStatusUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ uid?: string; status?: AdmissionRequestItem['status'] }>).detail;
+      if (!detail || detail.uid !== profile.uid || !detail.status) return;
+      setExistingReq((prev) =>
+        prev
+          ? { ...prev, status: detail.status!, updatedAtMs: Date.now() }
+          : {
+              uid: profile.uid,
+              displayName: profile.displayName,
+              username: profile.username,
+              mobile: profile.mobile || '',
+              city: profile.city || '',
+              reason,
+              status: detail.status!,
+              permissions: profile.permissions,
+              createdAtMs: Date.now(),
+              updatedAtMs: Date.now(),
+            }
+      );
+      if (detail.status === 'approved') {
+        setSentMsg('बधाई हो! एडमिटर ने आपका अनुरोध स्वीकार कर लिया है।');
+        onRefreshStatus?.();
+      } else if (detail.status === 'rejected') {
+        setErrorMsg('आपका अनुरोध अभी एडमिटर द्वारा रोका गया है। कृपया विवरण अपडेट कर पुनः प्रयास करें।');
+      }
+    };
+    window.addEventListener('hs:admission-status-updated', onStatusUpdate);
+    return () => window.removeEventListener('hs:admission-status-updated', onStatusUpdate);
+  }, [profile.uid, profile.displayName, profile.username, profile.mobile, profile.city, profile.permissions, onRefreshStatus]);
 
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -1,4 +1,5 @@
 import {
+  RecaptchaVerifier,
   createUserWithEmailAndPassword,
   getRedirectResult,
   onAuthStateChanged,
@@ -6,11 +7,13 @@ import {
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signInWithPopup,
   signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
+  type ConfirmationResult,
   type User,
 } from 'firebase/auth';
 import {
@@ -35,8 +38,14 @@ import {
   type QueryDocumentSnapshot,
   type QuerySnapshot,
 } from 'firebase/firestore';
+import {
+  deleteObject,
+  getDownloadURL,
+  ref as storageRef,
+  uploadBytesResumable,
+} from 'firebase/storage';
 import QRCode from 'qrcode';
-import { auth, db, googleProvider } from '../firebase';
+import { auth, db, googleProvider, storage } from '../firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { OperationType, handleFirestoreError } from '../firestoreErrors';
 import {
@@ -96,8 +105,38 @@ let firebaseCloudActive = false;
 interface PendingSignupMeta {
   displayName: string;
   city: string;
+  phone?: string;
   isArtist: boolean;
   reason: string;
+}
+
+let activeRecaptchaVerifier: RecaptchaVerifier | null = null;
+let storageUnavailableCache = false;
+let pendingAvatarBlob: { blob: Blob; filename: string } | null = null;
+
+function isCloudUserVerified(user: User | null | undefined): boolean {
+  return Boolean(user && (user.emailVerified || user.phoneNumber));
+}
+
+function clearRecaptchaVerifier(): void {
+  if (activeRecaptchaVerifier) {
+    try {
+      activeRecaptchaVerifier.clear();
+    } catch {
+      // Ignore cleanup errors
+    }
+    activeRecaptchaVerifier = null;
+  }
+}
+
+export function clearPendingSignupAvatar(): void {
+  pendingAvatarBlob = null;
+}
+
+function assertBrowserOnline(): void {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('इंटरनेट कनेक्शन बंद है। कृपया नेटवर्क चालू करके पुनः प्रयास करें।');
+  }
 }
 
 function savePendingSignupMeta(uid: string, meta: PendingSignupMeta): void {
@@ -627,16 +666,17 @@ export async function ensureCloudUserRecord(firebaseUser: User): Promise<UserPub
     pendingMeta?.displayName ||
     firebaseUser.displayName ||
     firebaseUser.email?.split('@')[0] ||
-    'हमर सुरता सदस्य'
+    (firebaseUser.phoneNumber ? `सदस्य ${firebaseUser.phoneNumber.slice(-4)}` : 'हमर सुरता सदस्य')
   ).slice(0, 80);
   const username = sanitizeUsername(
     firebaseUser.email?.split('@')[0] || displayName,
     uid
   );
-  const avatarUrl = (
+  let avatarUrl = (
     firebaseUser.photoURL || './src/assets/images/cg_artist_portrait_1797066206454.jpg'
   ).slice(0, 500);
   const city = (isAdmin ? 'रायपुर, छत्तीसगढ़' : pendingMeta?.city || 'छत्तीसगढ़').slice(0, 80);
+  const privatePhone = (pendingMeta?.phone || firebaseUser.phoneNumber || '').trim().slice(0, 30);
   const isArtist = isAdmin ? true : Boolean(pendingMeta?.isArtist);
   const admissionReason = (
     pendingMeta?.reason ||
@@ -677,12 +717,35 @@ export async function ensureCloudUserRecord(firebaseUser: User): Promise<UserPub
     await setDoc(doc(db, 'users_private', uid), {
       uid,
       email: (firebaseUser.email || '').slice(0, 150),
-      phone: (firebaseUser.phoneNumber || '').slice(0, 30),
+      phone: privatePhone,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `users_private/${uid}`);
+  }
+
+  // Upload optional profile photo chosen during signup after user record is created
+  if (pendingAvatarBlob) {
+    const avatarPayload = pendingAvatarBlob;
+    pendingAvatarBlob = null;
+    try {
+      const uploadedAvatar = await uploadToCloudWithFallback(
+        avatarPayload.blob,
+        avatarPayload.filename,
+        uid,
+        { purpose: 'avatar', isPrivate: false }
+      );
+      if (uploadedAvatar.url && uploadedAvatar.url.length <= 500) {
+        avatarUrl = uploadedAvatar.url;
+        await updateDoc(userDocRef, {
+          avatarUrl,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    } catch {
+      // Non-fatal: signup succeeds even if optional avatar upload fails
+    }
   }
 
   if (!isAdmin) {
@@ -736,7 +799,7 @@ export async function ensureCloudUserRecord(firebaseUser: User): Promise<UserPub
 export async function signInWithGoogleCloud(): Promise<UserPublic> {
   try {
     const cred = await signInWithPopup(auth, googleProvider);
-    if (!cred.user.emailVerified) {
+    if (!isCloudUserVerified(cred.user)) {
       await signOut(auth);
       throw new Error('कृपया सत्यापित (Verified) Google ईमेल खाते से लॉगिन करें।');
     }
@@ -799,10 +862,13 @@ export async function registerWithEmailCloud(input: {
   displayName: string;
   email: string;
   password: string;
+  phone?: string;
   city?: string;
   isArtist?: boolean;
   reason?: string;
+  avatarFile?: File | null;
 }): Promise<{ email: string; needsVerification: true }> {
+  assertBrowserOnline();
   const cleanEmail = input.email.trim().toLowerCase();
   const cleanName = input.displayName.trim().slice(0, 80);
   const cred = await createUserWithEmailAndPassword(auth, cleanEmail, input.password);
@@ -813,9 +879,13 @@ export async function registerWithEmailCloud(input: {
   } catch {
     // Non-fatal profile name update
   }
+  pendingAvatarBlob = input.avatarFile
+    ? { blob: input.avatarFile, filename: input.avatarFile.name }
+    : null;
   savePendingSignupMeta(cred.user.uid, {
     displayName: cleanName || cleanEmail.split('@')[0] || 'हमर सुरता सदस्य',
     city: (input.city || 'छत्तीसगढ़').trim().slice(0, 80),
+    phone: (input.phone || '').trim().slice(0, 30),
     isArtist: Boolean(input.isArtist),
     reason: (
       input.reason || 'Firebase क्लाउड अकाउंट द्वारा नया सदस्य एडमिशन अनुरोध।'
@@ -826,6 +896,94 @@ export async function registerWithEmailCloud(input: {
   await sendEmailVerification(cred.user);
   setFirebaseCloudMode(false);
   return { email: cleanEmail, needsVerification: true };
+}
+
+function formatPhoneAuthError(err: unknown): Error {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/operation-not-allowed') {
+    return new Error(
+      'मोबाइल OTP लॉगिन अभी Firebase Console में चालू नहीं है। कृपया Google या ईमेल लॉगिन का उपयोग करें।'
+    );
+  }
+  if (code === 'auth/billing-not-enabled') {
+    return new Error(
+      'SMS OTP भेजने के लिए Firebase Blaze प्लान आवश्यक है। अभी Google या ईमेल से लॉगिन करें।'
+    );
+  }
+  if (code === 'auth/invalid-phone-number') {
+    return new Error('कृपया सही 10 अंकों का मोबाइल नंबर (+91 सहित) दर्ज करें।');
+  }
+  if (code === 'auth/too-many-requests' || code === 'auth/quota-exceeded') {
+    return new Error('बहुत अधिक OTP प्रयास किए गए। कृपया कुछ देर बाद पुनः प्रयास करें या Google लॉगिन करें।');
+  }
+  if (code === 'auth/invalid-verification-code') {
+    return new Error('गलत OTP कोड। कृपया SMS में मिला 6 अंकों का कोड सही से डालें।');
+  }
+  if (code === 'auth/code-expired') {
+    return new Error('OTP की समय-सीमा समाप्त हो गई है। कृपया नया OTP मंगाएं।');
+  }
+  if (code === 'auth/captcha-check-failed') {
+    return new Error('सुरक्षा जांच (reCAPTCHA) असफल रही। कृपया पेज रिफ्रेश करके पुनः प्रयास करें।');
+  }
+  return new Error(formatFirebaseAuthError(err, window.location.hostname || '').message);
+}
+
+export async function sendPhoneOtpCloud(
+  rawPhone: string,
+  recaptchaContainerId: string
+): Promise<ConfirmationResult> {
+  assertBrowserOnline();
+  const digits = rawPhone.replace(/[^\d+]/g, '');
+  const e164 = digits.startsWith('+')
+    ? digits
+    : digits.length === 10
+      ? `+91${digits}`
+      : `+${digits}`;
+  if (!/^\+\d{10,15}$/.test(e164)) {
+    throw new Error('कृपया सही मोबाइल नंबर दर्ज करें (जैसे 9876543210 या +919876543210)।');
+  }
+  clearRecaptchaVerifier();
+  try {
+    const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, {
+      size: 'normal',
+    });
+    activeRecaptchaVerifier = verifier;
+    const confirmation = await signInWithPhoneNumber(auth, e164, verifier);
+    return confirmation;
+  } catch (err) {
+    clearRecaptchaVerifier();
+    throw formatPhoneAuthError(err);
+  }
+}
+
+export async function verifyPhoneOtpCloud(
+  confirmation: ConfirmationResult,
+  otpCode: string,
+  meta?: { displayName?: string; city?: string }
+): Promise<UserPublic> {
+  assertBrowserOnline();
+  const cleanCode = otpCode.trim();
+  if (!/^\d{6}$/.test(cleanCode)) {
+    throw new Error('कृपया 6 अंकों का सही OTP दर्ज करें।');
+  }
+  try {
+    const cred = await confirmation.confirm(cleanCode);
+    clearRecaptchaVerifier();
+    if (meta?.displayName || meta?.city) {
+      savePendingSignupMeta(cred.user.uid, {
+        displayName: (meta.displayName || '').trim().slice(0, 80),
+        city: (meta.city || 'छत्तीसगढ़').trim().slice(0, 80),
+        phone: cred.user.phoneNumber || '',
+        isArtist: false,
+        reason: 'मोबाइल OTP द्वारा नया सदस्य एडमिशन अनुरोध।',
+      });
+    }
+    setRedirectPending(false);
+    setFirebaseCloudMode(true);
+    return ensureCloudUserRecord(cred.user);
+  } catch (err) {
+    throw formatPhoneAuthError(err);
+  }
 }
 
 export async function resendVerificationEmailCloud(): Promise<void> {
@@ -898,19 +1056,19 @@ export async function restoreFirebaseCloudSession(): Promise<UserPublic | null> 
     });
   }
 
-  if (!user || !user.emailVerified) {
+  if (!isCloudUserVerified(user)) {
     setFirebaseCloudMode(false);
     return null;
   }
   setFirebaseCloudMode(true);
-  return ensureCloudUserRecord(user);
+  return ensureCloudUserRecord(user as User);
 }
 
 async function requireCloudCaller(): Promise<{ firebaseUser: User; profile: UserPublic }> {
   await auth.authStateReady();
   const firebaseUser = auth.currentUser;
-  if (!firebaseUser || !firebaseUser.emailVerified) {
-    throw Object.assign(new Error('सत्र समाप्त हो गया है। कृपया पुनः Google लॉगिन करें।'), { status: 401 });
+  if (!firebaseUser || !isCloudUserVerified(firebaseUser)) {
+    throw Object.assign(new Error('सत्र समाप्त हो गया है। कृपया पुनः लॉगिन करें।'), { status: 401 });
   }
   const profile = await ensureCloudUserRecord(firebaseUser);
   if (profile.isBlocked && profile.role !== 'admitter') {
@@ -2271,23 +2429,24 @@ export async function handleFirebaseCloudFetch(
         const userMap = new Map(usersList.map((u) => [u.uid, u]));
 
         const admissionRequests: AdmissionRequestItem[] = reqsSnap.docs
-          .filter((d) => userMap.has(String(d.data().uid || d.id)))
           .map((d) => {
             const v = d.data();
-            const u = userMap.get(String(v.uid));
+            const uid = String(v.uid || d.id);
+            const u = userMap.get(uid);
             return {
-              uid: String(v.uid),
-              displayName: String(v.displayName || u?.displayName || ''),
-              username: String(v.username || u?.username || ''),
+              uid,
+              displayName: String(v.displayName || u?.displayName || 'नया सदस्य'),
+              username: String(v.username || u?.username || uid.slice(0, 12)),
               mobile: u?.mobile || '',
-              city: String(v.city || u?.city || ''),
-              reason: String(v.reason || ''),
+              city: String(v.city || u?.city || 'छत्तीसगढ़'),
+              reason: String(v.reason || 'सदस्य एडमिशन अनुरोध।'),
               status: (v.status as AdmissionRequestItem['status']) || 'pending',
               permissions: u?.permissions || { ...DEFAULT_USER_PERMISSIONS },
               createdAtMs: tsToMs(v.createdAt),
               updatedAtMs: tsToMs(v.updatedAt),
             };
-          });
+          })
+          .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 
         const allPosts = postsSnap.docs
           .map((d) => mapDocToPost(d.data(), false))
@@ -2439,9 +2598,21 @@ export async function handleFirebaseCloudFetch(
           });
           const reqRef = doc(db, 'admission_requests', targetUid);
           const reqSnap = await getDoc(reqRef);
+          const targetData = targetSnap.data();
           if (reqSnap.exists()) {
             await updateDoc(reqRef, {
               status: approve ? 'approved' : 'rejected',
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(reqRef, {
+              uid: targetUid,
+              displayName: String(targetData.displayName || 'सदस्य').slice(0, 80),
+              username: String(targetData.username || sanitizeUsername('member', targetUid)).slice(0, 40),
+              city: String(targetData.city || 'छत्तीसगढ़').slice(0, 80),
+              reason: approve ? 'एडमिटर द्वारा स्वीकृत सदस्य।' : 'एडमिटर द्वारा अस्वीकृत अनुरोध।',
+              status: approve ? 'approved' : 'rejected',
+              createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
           }
@@ -2593,7 +2764,42 @@ export async function handleFirebaseCloudFetch(
   }
 }
 
+function isFirebaseStorageDownloadUrl(rawUrl: string): boolean {
+  return rawUrl.includes('firebasestorage.googleapis.com') || rawUrl.startsWith('gs://');
+}
+
+function shouldFallbackFromStorageError(err: unknown): boolean {
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  const message = String((err as { message?: string })?.message || '').toLowerCase();
+  if (
+    code === 'storage/bucket-not-found' ||
+    code === 'storage/project-not-found' ||
+    code === 'storage/unauthorized' ||
+    code === 'storage/unauthenticated' ||
+    code === 'storage/unknown' ||
+    code === 'storage/retry-limit-exceeded'
+  ) {
+    return true;
+  }
+  return (
+    message.includes('cors') ||
+    message.includes('not found') ||
+    message.includes('bucket') ||
+    message.includes('failed to fetch') ||
+    message.includes('network error')
+  );
+}
+
 async function deleteCloudMediaByUrl(rawUrl: string): Promise<void> {
+  if (!rawUrl) return;
+  if (isFirebaseStorageDownloadUrl(rawUrl)) {
+    try {
+      await deleteObject(storageRef(storage, rawUrl));
+    } catch {
+      // Best-effort Storage cleanup
+    }
+    return;
+  }
   const refInfo = parseVirtualMediaRef(rawUrl);
   if (!refInfo || refInfo.scheme !== 'hs-cloud') return;
   try {
@@ -2605,6 +2811,139 @@ async function deleteCloudMediaByUrl(rawUrl: string): Promise<void> {
   } catch {
     // Best-effort cleanup for legacy/orphaned media docs
   }
+}
+
+async function uploadToFirebaseStorageResumable(
+  blob: Blob,
+  storagePath: string,
+  mimeType: string,
+  onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void
+): Promise<string> {
+  assertBrowserOnline();
+  const fileRef = storageRef(storage, storagePath);
+  const task = uploadBytesResumable(fileRef, blob, {
+    contentType: mimeType || 'application/octet-stream',
+    cacheControl: 'public, max-age=31536000',
+  });
+  return new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const timeoutId = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        task.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+      reject(Object.assign(new Error('Storage upload timeout'), { code: 'storage/retry-limit-exceeded' }));
+    }, 15000);
+
+    task.on(
+      'state_changed',
+      (snapshot) => {
+        if (snapshot.bytesTransferred > 0) {
+          clearTimeout(timeoutId);
+        }
+        const total = snapshot.totalBytes || blob.size || 1;
+        const pct = Math.min(99, Math.max(2, Math.round((snapshot.bytesTransferred / total) * 100)));
+        onProgress?.(pct, snapshot.bytesTransferred, total);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        reject(error);
+      },
+      async () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        try {
+          const url = await getDownloadURL(task.snapshot.ref);
+          onProgress?.(100, blob.size, blob.size);
+          resolve(url);
+        } catch (dlErr) {
+          reject(dlErr);
+        }
+      }
+    );
+  });
+}
+
+async function uploadToCloudWithFallback(
+  file: File | Blob,
+  filename: string,
+  ownerId: string,
+  options: {
+    purpose: 'media' | 'avatar' | 'background';
+    isPrivate: boolean;
+    privateMediaId?: string;
+    onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void;
+  }
+): Promise<{ url: string; signedUrl: string; size: number; mimeType: string; storageBackend: 'firebase_storage' | 'firestore_cloud' }> {
+  assertBrowserOnline();
+  const maxDim =
+    options.purpose === 'avatar' ? 600 : options.purpose === 'background' ? 1440 : 1600;
+  const optimized = await optimizeImageFileForUpload(file, filename, {
+    maxDimension: maxDim,
+    quality: 0.85,
+  });
+
+  if (optimized.blob.size > MAX_CLOUD_MEDIA_BYTES) {
+    throw new Error(
+      'क्लाउड डेटाबेस अपलोड की अधिकतम सीमा 50 MB है। कृपया 50 MB से छोटी फ़ाइल चुनें या बड़ी फ़िल्म/ऑडियो के लिए पब्लिक URL लिंक जोड़ें।'
+    );
+  }
+
+  const ext = inferSafeExtension(optimized.filename, optimized.mimeType);
+  const folder = options.isPrivate
+    ? 'private'
+    : options.purpose === 'avatar'
+      ? 'avatars'
+      : options.purpose === 'background'
+        ? 'backgrounds'
+        : 'media';
+  const safeName = `${makeId('f')}${ext}`;
+  const storagePath = `${folder}/${ownerId}/${safeName}`;
+  const mimeType = (optimized.mimeType || 'application/octet-stream').slice(0, 100);
+
+  if (!storageUnavailableCache) {
+    try {
+      const downloadUrl = await uploadToFirebaseStorageResumable(
+        optimized.blob,
+        storagePath,
+        mimeType,
+        options.onProgress
+      );
+      if (downloadUrl.length <= (options.purpose === 'avatar' ? 500 : 1000)) {
+        return {
+          url: downloadUrl,
+          signedUrl: downloadUrl,
+          size: optimized.blob.size,
+          mimeType,
+          storageBackend: 'firebase_storage',
+        };
+      }
+    } catch (storageErr) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('इंटरनेट कनेक्शन बंद हो गया है। कृपया पुनः प्रयास करें।');
+      }
+      if (shouldFallbackFromStorageError(storageErr)) {
+        storageUnavailableCache = true;
+      } else {
+        throw new Error(formatCloudErrorMessage(storageErr));
+      }
+    }
+  }
+
+  // Shared Firestore cloud storage fallback (synced identically across ALL devices — NEVER localStorage!)
+  const fallbackRes = await uploadChunkedCloudMediaInternal(optimized.blob, optimized.filename, {
+    purpose: options.purpose,
+    isPrivate: options.isPrivate,
+    privateMediaId: options.privateMediaId,
+    onProgress: options.onProgress,
+  });
+  return { ...fallbackRes, storageBackend: 'firestore_cloud' };
 }
 
 async function uploadChunkedCloudMediaInternal(
@@ -2719,7 +3058,8 @@ export async function firebaseCloudUploadMedia(
   onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void,
   purpose: 'media' | 'avatar' | 'background' = 'media'
 ): Promise<{ url: string; signedUrl: string; size: number }> {
-  const res = await uploadChunkedCloudMediaInternal(file, filename, {
+  const { profile } = await requireCloudCaller();
+  const res = await uploadToCloudWithFallback(file, filename, profile.uid, {
     purpose,
     isPrivate: false,
     onProgress,
@@ -2737,7 +3077,7 @@ export async function firebaseCloudUploadPrivateMedia(
 ): Promise<{ item: PrivateMediaItem }> {
   const { profile } = await requireCloudCaller();
   const id = mediaId || makeId('prv');
-  const uploaded = await uploadChunkedCloudMediaInternal(file, filename, {
+  const uploaded = await uploadToCloudWithFallback(file, filename, profile.uid, {
     purpose: 'media',
     isPrivate: true,
     privateMediaId: id,
@@ -2804,6 +3144,7 @@ export async function firebaseCloudUploadAdmitterBackground(
 }
 
 export function subscribeFirebaseCloudEvents(handlers: {
+  isAdmin?: boolean;
   onConnected?: (payload: { appSettings?: AppSettings }) => void;
   onSettingsUpdated?: (appSettings: AppSettings) => void;
   onUserStatusChanged?: (payload: {
@@ -2813,6 +3154,8 @@ export function subscribeFirebaseCloudEvents(handlers: {
     blockedReason?: string;
   }) => void;
   onFeedUpdated?: (payload: { reason?: string; postId?: string }) => void;
+  onAdmissionUpdated?: (payload: { pendingCount: number; newPendingNames?: string[] }) => void;
+  onAdmissionStatusChanged?: (status: 'pending' | 'approved' | 'rejected') => void;
 }): () => void {
   const unsubs: Array<() => void> = [];
 
@@ -2835,6 +3178,12 @@ export function subscribeFirebaseCloudEvents(handlers: {
   );
 
   const uid = auth.currentUser?.uid;
+  const isCurrentAdmin = Boolean(
+    handlers.isAdmin ||
+      (auth.currentUser?.emailVerified &&
+        auth.currentUser?.email?.toLowerCase() === ADMIN_EMAIL)
+  );
+
   if (uid) {
     let statusReady = false;
     unsubs.push(
@@ -2859,10 +3208,97 @@ export function subscribeFirebaseCloudEvents(handlers: {
       )
     );
 
+    // Live listener on caller's own admission request for instant Accept/Reject updates
+    let myReqReady = false;
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'admission_requests', uid),
+        (snap) => {
+          if (!snap.exists()) return;
+          const status = String(snap.data().status || 'pending') as 'pending' | 'approved' | 'rejected';
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('hs:admission-status-updated', { detail: { uid, status } })
+            );
+          }
+          if (!myReqReady) {
+            myReqReady = true;
+            return;
+          }
+          handlers.onAdmissionStatusChanged?.(status);
+        },
+        () => {}
+      )
+    );
+
+    // Real-time Admin listener for ALL admission_requests across all devices
+    if (isCurrentAdmin) {
+      let knownPendingIds = new Set<string>();
+      let adminReqsReady = false;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'admission_requests'), limit(200)),
+          (snap) => {
+            const pendingDocs = snap.docs.filter((d) => String(d.data().status || 'pending') === 'pending');
+            const currentPendingIds = new Set(pendingDocs.map((d) => d.id));
+            const newPendingNames: string[] = [];
+            if (adminReqsReady) {
+              for (const d of pendingDocs) {
+                if (!knownPendingIds.has(d.id)) {
+                  newPendingNames.push(String(d.data().displayName || 'नया सदस्य'));
+                }
+              }
+            }
+            knownPendingIds = currentPendingIds;
+            const firstEmit = !adminReqsReady;
+            adminReqsReady = true;
+
+            const items: AdmissionRequestItem[] = snap.docs
+              .map((d) => {
+                const v = d.data();
+                const reqUid = String(v.uid || d.id);
+                return {
+                  uid: reqUid,
+                  displayName: String(v.displayName || 'नया सदस्य'),
+                  username: String(v.username || reqUid.slice(0, 12)),
+                  mobile: '',
+                  city: String(v.city || 'छत्तीसगढ़'),
+                  reason: String(v.reason || ''),
+                  status: (v.status as AdmissionRequestItem['status']) || 'pending',
+                  permissions: { ...DEFAULT_USER_PERMISSIONS },
+                  createdAtMs: tsToMs(v.createdAt),
+                  updatedAtMs: tsToMs(v.updatedAt),
+                };
+              })
+              .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('hs:admission-sync', {
+                  detail: {
+                    items,
+                    pendingCount: pendingDocs.length,
+                    newPendingNames: firstEmit ? [] : newPendingNames,
+                  },
+                })
+              );
+            }
+            handlers.onAdmissionUpdated?.({
+              pendingCount: pendingDocs.length,
+              newPendingNames: firstEmit ? [] : newPendingNames,
+            });
+          },
+          () => {}
+        )
+      );
+    }
+
     let postsReady = false;
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'posts'), where('status', '==', 'active'), limit(100)),
+        isCurrentAdmin
+          ? query(collection(db, 'posts'), limit(200))
+          : query(collection(db, 'posts'), where('status', '==', 'active'), limit(200)),
         () => {
           if (!postsReady) {
             postsReady = true;

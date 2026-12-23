@@ -113,6 +113,7 @@ export async function apiFetch<T = unknown>(
 }
 
 export interface LiveEventHandlers {
+  isAdmin?: boolean;
   onConnected?: (payload: { appSettings?: AppSettings }) => void;
   onSettingsUpdated?: (appSettings: AppSettings) => void;
   onUserStatusChanged?: (payload: {
@@ -122,6 +123,8 @@ export interface LiveEventHandlers {
     blockedReason?: string;
   }) => void;
   onFeedUpdated?: (payload: { reason?: string; postId?: string }) => void;
+  onAdmissionUpdated?: (payload: { pendingCount: number; newPendingNames?: string[] }) => void;
+  onAdmissionStatusChanged?: (status: 'pending' | 'approved' | 'rejected') => void;
 }
 
 export function openLiveEventStream(handlers: LiveEventHandlers): () => void {
