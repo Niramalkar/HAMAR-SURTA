@@ -1365,6 +1365,10 @@ function MainApp() {
               onGalleryUploaded={loadAllData}
               onGalleryCleared={handleGalleryCleared}
               onOpenQr={(p) => setQrPost(p)}
+              onBackHome={() => {
+                setActiveTab('home');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
             />
           )}
 
@@ -1388,6 +1392,10 @@ function MainApp() {
               onGalleryUploaded={loadAllData}
               onGalleryCleared={handleGalleryCleared}
               onOpenQr={(p) => setQrPost(p)}
+              onBackHome={() => {
+                setActiveTab('home');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
             />
           )}
 
@@ -1488,6 +1496,10 @@ function MainApp() {
               users={users}
               isAdmin={isAdmin}
               onRefreshStatus={loadAllData}
+              onBackHome={() => {
+                setActiveTab('home');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
             />
           )}
 
@@ -1763,6 +1775,11 @@ function MainApp() {
           onPostUpdated={handlePostUpdated}
           onPostDeleted={handlePostDeleted}
           onOpenUserProfile={handleOpenUserProfile}
+          onGoHome={() => {
+            setHomeLightboxIndex(null);
+            setActiveTab('home');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
           onClose={() => {
             setHomeLightboxIndex(null);
             const y = savedHomeScrollRef.current;
@@ -1786,6 +1803,11 @@ function MainApp() {
           onPostUpdated={handlePostUpdated}
           onPostDeleted={handlePostDeleted}
           onOpenUserProfile={handleOpenUserProfile}
+          onGoHome={() => {
+            setHomeReelIndex(null);
+            setActiveTab('home');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
           onClose={() => {
             setHomeReelIndex(null);
             const y = savedHomeScrollRef.current;

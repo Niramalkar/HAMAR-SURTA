@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { apiFetch, formatRelativeTime } from '../services/api';
 import type { StoryItem, StoryReaction, StoryView, UserPublic } from '../types';
 import { ResolvedImg, ResolvedVideo } from './ResolvedMedia';
-import { Plus, X, Eye, Trash2, ChevronLeft, ChevronRight, MoreVertical } from 'lucide-react';
+import { Plus, X, Eye, Trash2, ChevronLeft, ChevronRight, MoreVertical, ArrowLeft } from 'lucide-react';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface StoriesBarProps {
@@ -171,8 +171,18 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
               ))}
             </div>
 
-            <div className="px-4 py-3 flex items-center justify-between text-white z-20 bg-gradient-to-b from-black/70 to-transparent">
-              <div className="flex items-center gap-2.5 min-w-0">
+            <div className="px-3 sm:px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 flex items-center justify-between text-white z-20 bg-gradient-to-b from-black/80 to-transparent">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveIndex(null)}
+                  aria-label="वापस जाएं"
+                  data-testid="story-back-btn"
+                  className="hs-btn min-h-[38px] px-2.5 rounded-full bg-black/65 hover:bg-black/85 border border-white/30 text-white text-xs font-bold flex items-center gap-1 shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">वापस</span>
+                </button>
                 <div className="w-9 h-9 rounded-full overflow-hidden bg-slate-800 shrink-0 flex items-center justify-center text-sm font-bold">
                   {activeStory.authorAvatar ? (
                     <ResolvedImg

@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   AlertCircle,
+  ArrowLeft,
   ShieldCheck,
   Images,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ interface GalleryPinLockProps {
   itemCount: number;
   cloudOnly?: boolean;
   onUnlock: () => void;
+  onBackHome?: () => void;
 }
 
 const KEYPAD_DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -29,6 +31,7 @@ export const GalleryPinLock: React.FC<GalleryPinLockProps> = ({
   itemCount,
   cloudOnly = false,
   onUnlock,
+  onBackHome,
 }) => {
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
@@ -75,6 +78,19 @@ export const GalleryPinLock: React.FC<GalleryPinLockProps> = ({
       aria-label="गैलरी PIN लॉक"
       className="bg-white/95 dark:bg-[#171A21]/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm max-w-md mx-auto"
     >
+      {onBackHome && (
+        <div className="mb-3 flex items-center justify-start">
+          <button
+            type="button"
+            onClick={onBackHome}
+            data-testid="pinlock-back-home-btn"
+            className="hs-btn min-h-[38px] px-3 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>होम पर वापस जाएं</span>
+          </button>
+        </div>
+      )}
       <div className="text-center space-y-2.5 mb-6">
         <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#D95D24]/15 to-[#146C53]/15 border border-[#D95D24]/25 flex items-center justify-center mx-auto text-[#D95D24]">
           <Lock className="w-8 h-8" />

@@ -23,6 +23,7 @@ import { NSS_ALBUM_NAME, mergeGalleryPosts } from '../utils/nssGallerySeed';
 import { inferSafeExtension } from '../utils/cloudMedia';
 import {
   AlertCircle,
+  ArrowLeft,
   Camera,
   CheckCircle2,
   Cloud,
@@ -61,6 +62,7 @@ interface PhotoGalleryViewProps {
   onGalleryCleared?: (nextSettings: import('../types').AppSettings, includeTextPosts: boolean) => void;
   onRequireAuth?: () => void;
   onOpenQr?: (post: PostItem) => void;
+  onBackHome?: () => void;
   canDownload?: boolean;
 }
 
@@ -95,6 +97,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
   onGalleryCleared,
   onRequireAuth,
   onOpenQr,
+  onBackHome,
   canDownload = true,
 }) => {
   const [unlocked, setUnlocked] = useState<boolean>(() => isGallerySessionUnlocked());
@@ -292,6 +295,7 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
           itemCount={counts.total}
           cloudOnly={cloudOnly}
           onUnlock={handleUnlock}
+          onBackHome={onBackHome}
         />
       </div>
     );
@@ -301,7 +305,18 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
     <div className="space-y-5">
       <div className="bg-white/95 dark:bg-[#171A21]/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 shadow-sm">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-          <div className="space-y-1">
+          <div className="space-y-1.5">
+            {onBackHome && (
+              <button
+                type="button"
+                onClick={onBackHome}
+                data-testid="gallery-back-home-btn"
+                className="hs-btn min-h-[34px] px-3 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span>होम पर वापस जाएं</span>
+              </button>
+            )}
             <h2 className="text-xl font-bold flex items-center gap-2 text-slate-900 dark:text-white">
               {cloudOnly && <Cloud className="w-5 h-5 text-[#146C53]" />}
               {cloudOnly ? 'क्लाउड फुल-साइज गैलरी' : 'फ़ोटो व वीडियो गैलरी'}
@@ -608,6 +623,14 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
           onPostDeleted={handleItemDeleted}
           onOpenUserProfile={onOpenUserProfile}
           onRequireAuth={onRequireAuth}
+          onGoHome={
+            onBackHome
+              ? () => {
+                  setLightboxIndex(null);
+                  onBackHome();
+                }
+              : undefined
+          }
           onClose={handleCloseViewer}
         />
       )}
@@ -628,6 +651,14 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
           onPostDeleted={handleItemDeleted}
           onOpenUserProfile={onOpenUserProfile}
           onRequireAuth={onRequireAuth}
+          onGoHome={
+            onBackHome
+              ? () => {
+                  setReelIndex(null);
+                  onBackHome();
+                }
+              : undefined
+          }
           onClose={handleCloseViewer}
         />
       )}

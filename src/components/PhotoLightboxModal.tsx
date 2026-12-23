@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Download,
   Heart,
+  Home,
   MessageCircle,
   Send,
   Share2,
@@ -45,6 +46,7 @@ interface PhotoLightboxModalProps {
   onPostDeleted?: (postId: string) => void;
   onOpenUserProfile: (uid: string) => void;
   onRequireAuth?: () => void;
+  onGoHome?: () => void;
   onClose: () => void;
 }
 
@@ -62,6 +64,7 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
   onPostDeleted,
   onOpenUserProfile,
   onRequireAuth,
+  onGoHome,
   onClose,
 }) => {
   const [activeIndex, setActiveIndex] = useState(
@@ -98,11 +101,41 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
     setTimeout(() => setStatusToast((prev) => (prev === msg ? '' : prev)), 2400);
   }, []);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const pushedHistoryRef = useRef(false);
+  const closedByPopstateRef = useRef(false);
+
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    try {
+      window.history.pushState({ ...(window.history.state || {}), hsPhotoLightbox: true }, '');
+      pushedHistoryRef.current = true;
+    } catch {
+      pushedHistoryRef.current = false;
+    }
+    const handlePopState = () => {
+      if (pushedHistoryRef.current) {
+        closedByPopstateRef.current = true;
+        pushedHistoryRef.current = false;
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
     return () => {
       document.body.style.overflow = prevOverflow;
+      window.removeEventListener('popstate', handlePopState);
+      if (pushedHistoryRef.current && !closedByPopstateRef.current) {
+        pushedHistoryRef.current = false;
+        try {
+          if (window.history.state && window.history.state.hsPhotoLightbox) {
+            window.history.back();
+          }
+        } catch {
+          // Ignore history errors
+        }
+      }
     };
   }, []);
 
@@ -368,29 +401,42 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
       data-testid="photo-lightbox-modal"
     >
       {/* Top Bar */}
-      <div className="px-4 py-3 flex items-center justify-between gap-3 bg-gradient-to-b from-black/80 to-transparent z-20">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="px-3 sm:px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-2 bg-gradient-to-b from-black/90 via-black/65 to-transparent z-30">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onClose}
             aria-label="वापस जाएं"
             data-testid="lightbox-close-btn"
-            className="hs-btn min-h-[42px] min-w-[42px] rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0"
+            className="hs-btn min-h-[40px] px-3 rounded-full bg-black/70 hover:bg-black/90 border border-white/30 backdrop-blur-md shadow-lg text-white flex items-center gap-1.5 shrink-0 text-xs font-bold"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>वापस</span>
           </button>
-          <div className="min-w-0">
+          {onGoHome && (
+            <button
+              type="button"
+              onClick={onGoHome}
+              aria-label="होम पेज पर जाएं"
+              data-testid="lightbox-home-btn"
+              className="hs-btn min-h-[40px] px-2.5 rounded-full bg-black/65 hover:bg-black/85 border border-white/25 backdrop-blur-md shadow-lg text-white flex items-center gap-1 shrink-0 text-xs font-semibold"
+            >
+              <Home className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">होम</span>
+            </button>
+          )}
+          <div className="min-w-0 pl-0.5">
             <button
               type="button"
               onClick={() => {
                 onClose();
                 onOpenUserProfile(currentPhoto.authorId);
               }}
-              className="text-sm font-bold truncate block hover:underline"
+              className="text-xs sm:text-sm font-bold truncate block hover:underline"
             >
               {currentPhoto.authorName}
             </button>
-            <p className="text-[11px] text-white/75 tabular-nums truncate">
+            <p className="text-[11px] text-white/80 tabular-nums truncate">
               {activeIndex + 1} / {photos.length} · {formatHindiDateTime(currentPhoto.createdAtMs)}
             </p>
           </div>

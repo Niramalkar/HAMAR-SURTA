@@ -9,7 +9,7 @@ import { validateMediaFileForType } from '../utils/mediaValidation';
 import { parseVirtualMediaRef } from '../utils/cloudMedia';
 import { resolvePlayableMediaUrl } from '../utils/cloudMediaCache';
 import { FIELD_LIMITS, type PrivateMediaItem, type UserPublic } from '../types';
-import { Lock, Upload, Shield, Trash2, Users, EyeOff, AlertCircle, MoreVertical, Info } from 'lucide-react';
+import { Lock, Upload, Shield, Trash2, Users, EyeOff, AlertCircle, MoreVertical, Info, ArrowLeft } from 'lucide-react';
 import { AdmissionGateBanner } from './AdmissionGateBanner';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
@@ -18,6 +18,7 @@ interface PrivateVaultViewProps {
   users: UserPublic[];
   isAdmin?: boolean;
   onRefreshStatus?: () => void;
+  onBackHome?: () => void;
 }
 
 const PrivateMediaPreview: React.FC<{ item: PrivateMediaItem; isOwner: boolean }> = ({
@@ -134,6 +135,7 @@ export const PrivateVaultView: React.FC<PrivateVaultViewProps> = ({
   users,
   isAdmin = false,
   onRefreshStatus,
+  onBackHome,
 }) => {
   const canUseVault = Boolean(
     isAdmin || (currentProfile.isApproved && currentProfile.permissions?.canUsePrivateVault !== false)
@@ -265,7 +267,18 @@ export const PrivateVaultView: React.FC<PrivateVaultViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2">
+      <div className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2.5">
+        {onBackHome && (
+          <button
+            type="button"
+            onClick={onBackHome}
+            data-testid="private-back-home-btn"
+            className="hs-btn min-h-[34px] px-3 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+            <span>होम पर वापस जाएं</span>
+          </button>
+        )}
         <div className="flex items-center gap-2 text-[#146C53] dark:text-emerald-400">
           <Shield className="w-5 h-5" />
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">सुरक्षित प्राइवेट गैलरी</h2>

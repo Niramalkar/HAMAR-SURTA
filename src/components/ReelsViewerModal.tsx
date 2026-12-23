@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Download,
   Heart,
+  Home,
   MessageCircle,
   Pause,
   Play,
@@ -49,6 +50,7 @@ interface ReelsViewerModalProps {
   onPostDeleted?: (postId: string) => void;
   onOpenUserProfile: (uid: string) => void;
   onRequireAuth?: () => void;
+  onGoHome?: () => void;
   onClose: () => void;
 }
 
@@ -66,6 +68,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
   onPostDeleted,
   onOpenUserProfile,
   onRequireAuth,
+  onGoHome,
   onClose,
 }) => {
   const [activeIndex, setActiveIndex] = useState(
@@ -104,11 +107,41 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
     setTimeout(() => setStatusToast((prev) => (prev === msg ? '' : prev)), 2400);
   }, []);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const pushedHistoryRef = useRef(false);
+  const closedByPopstateRef = useRef(false);
+
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    try {
+      window.history.pushState({ ...(window.history.state || {}), hsReelsViewer: true }, '');
+      pushedHistoryRef.current = true;
+    } catch {
+      pushedHistoryRef.current = false;
+    }
+    const handlePopState = () => {
+      if (pushedHistoryRef.current) {
+        closedByPopstateRef.current = true;
+        pushedHistoryRef.current = false;
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
     return () => {
       document.body.style.overflow = prevOverflow;
+      window.removeEventListener('popstate', handlePopState);
+      if (pushedHistoryRef.current && !closedByPopstateRef.current) {
+        pushedHistoryRef.current = false;
+        try {
+          if (window.history.state && window.history.state.hsReelsViewer) {
+            window.history.back();
+          }
+        } catch {
+          // Ignore history errors
+        }
+      }
     };
   }, []);
 
@@ -359,19 +392,33 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
       onWheel={handleWheel}
     >
       {/* Top Minimal Overlay Bar */}
-      <div className="absolute top-0 inset-x-0 z-20 px-4 pt-3 pb-6 bg-gradient-to-b from-black/70 to-transparent flex items-center justify-between gap-3 pointer-events-none">
-        <div className="flex items-center gap-2.5 pointer-events-auto">
+      <div className="absolute top-0 inset-x-0 z-30 px-3 sm:px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-6 bg-gradient-to-b from-black/85 via-black/55 to-transparent flex items-center justify-between gap-2 pointer-events-none">
+        <div className="flex items-center gap-2 pointer-events-auto min-w-0">
           <button
             type="button"
             onClick={onClose}
             aria-label="वापस जाएं"
-            className="hs-btn min-h-[42px] min-w-[42px] rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md flex items-center justify-center border border-white/15"
+            data-testid="reels-back-btn"
+            className="hs-btn min-h-[40px] px-3 rounded-full bg-black/70 hover:bg-black/90 backdrop-blur-md flex items-center gap-1.5 border border-white/30 shadow-lg text-white text-xs font-bold shrink-0"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>वापस</span>
           </button>
-          <div>
-            <p className="text-sm font-bold leading-tight">Reels वीडियो</p>
-            <p className="text-[11px] text-white/75 tabular-nums">
+          {onGoHome && (
+            <button
+              type="button"
+              onClick={onGoHome}
+              aria-label="होम पेज पर जाएं"
+              data-testid="reels-home-btn"
+              className="hs-btn min-h-[40px] px-2.5 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md flex items-center gap-1 border border-white/25 shadow-lg text-white text-xs font-semibold shrink-0"
+            >
+              <Home className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">होम</span>
+            </button>
+          )}
+          <div className="min-w-0 pl-0.5">
+            <p className="text-xs sm:text-sm font-bold leading-tight truncate">Reels वीडियो</p>
+            <p className="text-[11px] text-white/80 tabular-nums truncate">
               {activeIndex + 1} / {videos.length} · ऊपर/नीचे स्वाइप करें
             </p>
           </div>
