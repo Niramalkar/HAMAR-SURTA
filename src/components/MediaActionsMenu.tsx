@@ -26,6 +26,7 @@ import {
   getVideoQualityLabel,
 } from '../utils/mediaHub';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
+import { ShareSheetModal } from './ShareSheetModal';
 
 interface MediaActionsMenuProps {
   post: PostItem;
@@ -78,6 +79,7 @@ export const MediaActionsMenu: React.FC<MediaActionsMenuProps> = ({
   const [showReportModal, setShowReportModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [showShareSheet, setShowShareSheet] = useState(false);
 
   const [reportReason, setReportReason] = useState('');
   const [editCaption, setEditCaption] = useState(post.caption);
@@ -279,7 +281,11 @@ export const MediaActionsMenu: React.FC<MediaActionsMenuProps> = ({
             role="menuitem"
             onClick={() => {
               setOpen(false);
-              onShare?.();
+              if (onShare) {
+                onShare();
+              } else {
+                setShowShareSheet(true);
+              }
             }}
             className="w-full min-h-[42px] px-3.5 py-2 text-left text-xs font-semibold flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-800"
           >
@@ -642,11 +648,29 @@ export const MediaActionsMenu: React.FC<MediaActionsMenuProps> = ({
         </div>
       )}
 
-      {/* Safe 2-step Delete Confirmation Modal */}
+      {/* Safe Share Sheet Modal */}
+      {showShareSheet && (
+        <ShareSheetModal
+          title={isVideo ? 'वीडियो शेयर करें' : post.mediaType === 'audio' ? 'गीत शेयर करें' : 'फ़ोटो / पोस्ट शेयर करें'}
+          shareText={post.caption || `हमर सुरता — ${post.authorName}`}
+          shareUrl={buildPostShareLink(post.id)}
+          onClose={() => setShowShareSheet(false)}
+          onFeedback={notify}
+        />
+      )}
+
+      {/* Safe Delete Confirmation Modal */}
       {showDeleteConfirm && (
         <ConfirmDeleteModal
-          title={isVideo ? 'वीडियो हटाएं?' : 'फ़ोटो / पोस्ट हटाएं?'}
+          title={
+            isVideo
+              ? 'क्या आप वाकई इस वीडियो को डिलीट करना चाहते हैं?'
+              : post.mediaType === 'audio'
+                ? 'क्या आप वाकई इस गीत को डिलीट करना चाहते हैं?'
+                : 'क्या आप वाकई इस फ़ोटो / पोस्ट को डिलीट करना चाहते हैं?'
+          }
           itemLabel={post.caption ? post.caption.slice(0, 60) : post.authorName}
+          requireDoubleConfirm={false}
           busy={busy}
           onCancel={() => setShowDeleteConfirm(false)}
           onConfirm={handleConfirmSoftDelete}

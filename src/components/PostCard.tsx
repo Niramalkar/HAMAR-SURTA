@@ -18,6 +18,7 @@ import {
 } from '../utils/mediaHub';
 import { ResolvedImg, ResolvedVideo } from './ResolvedMedia';
 import { MediaActionsMenu } from './MediaActionsMenu';
+import { ShareSheetModal } from './ShareSheetModal';
 import {
   Bookmark,
   Clock,
@@ -92,6 +93,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState('');
+  const [showShareSheet, setShowShareSheet] = useState(false);
 
   const isSaved = controlledSaved ?? localSaved;
   const prefs = controlledPrefs ?? localPrefs;
@@ -216,28 +218,16 @@ export const PostCard: React.FC<PostCardProps> = ({
     }
   };
 
-  const handleShare = async () => {
-    const shareUrl = buildPostShareLink(post.id);
-    const shareText = `${post.authorName} की पोस्ट — हमर सुरता:\n${post.caption}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: 'हमर सुरता (HAMAR SURTA)',
-          text: shareText,
-          url: shareUrl,
+  const handleShare = () => {
+    setShowShareSheet(true);
+    if (currentProfile) {
+      void apiFetch<{ sharesCount: number }>(`/api/posts/${post.id}/share`, {
+        method: 'POST',
+      })
+        .then((res) => setSharesCount(res.sharesCount))
+        .catch(() => {
+          // Ignore share counter errors when offline
         });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
-      }
-      if (currentProfile) {
-        const res = await apiFetch<{ sharesCount: number }>(`/api/posts/${post.id}/share`, {
-          method: 'POST',
-        });
-        setSharesCount(res.sharesCount);
-      }
-      showToast('लिंक कॉपी व शेयर किया गया!');
-    } catch {
-      // User cancelled native share
     }
   };
 
@@ -583,6 +573,21 @@ export const PostCard: React.FC<PostCardProps> = ({
           </div>
         )}
       </div>
+      {showShareSheet && (
+        <ShareSheetModal
+          title={
+            post.mediaType === 'video'
+              ? 'वीडियो शेयर करें'
+              : post.mediaType === 'audio'
+                ? 'गीत शेयर करें'
+                : 'फ़ोटो शेयर करें'
+          }
+          shareText={`${post.authorName} की पोस्ट — हमर सुरता:\n${post.caption}`.trim()}
+          shareUrl={buildPostShareLink(post.id)}
+          onClose={() => setShowShareSheet(false)}
+          onFeedback={showToast}
+        />
+      )}
     </article>
   );
 };

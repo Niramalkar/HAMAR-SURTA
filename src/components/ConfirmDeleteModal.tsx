@@ -12,10 +12,10 @@ interface ConfirmDeleteModalProps {
 }
 
 export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
-  title = 'कंटेंट हटाएं?',
-  itemLabel = 'यह पोस्ट',
+  title = 'क्या आप वाकई इस वीडियो को डिलीट करना चाहते हैं?',
+  itemLabel = 'यह मीडिया',
   isPermanent = false,
-  requireDoubleConfirm = true,
+  requireDoubleConfirm = false,
   busy = false,
   onCancel,
   onConfirm,
@@ -32,7 +32,7 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[90] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-[95] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -57,10 +57,10 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
               )}
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
                 {step === 2 ? 'अंतिम पुष्टि करें' : title}
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5">
                 {step === 2 ? 'दोबारा जांचकर आगे बढ़ें' : itemLabel}
               </p>
             </div>
@@ -78,10 +78,10 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
 
         <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
           {isPermanent
-            ? 'यह कंटेंट स्थायी रूप से हटा दिया जाएगा और वापस नहीं लाया जा सकेगा। क्या आप पक्का हैं?'
+            ? 'यह कंटेंट स्थायी रूप से हटा दिया जाएगा और वापस नहीं लाया जा सकेगा। "नहीं, वापस जाएं" दबाने पर यह पूरी तरह सुरक्षित रहेगा।'
             : step === 1
-              ? 'क्या आप इस कंटेंट को हटाना चाहते हैं? हटाने के बाद आप इसे अपनी प्रोफ़ाइल के "हाल ही में हटाए गए" भाग से वापस ला (Restore) सकते हैं।'
-              : 'कृपया दोबारा पुष्टि करें — "हटाएं" दबाने पर यह कंटेंट मुख्य फ़ीड और गैलरी से हट जाएगा।'}
+              ? 'यदि आप "नहीं, वापस जाएं" दबाएंगे तो यह सुरक्षित रहेगा। हटाने के बाद भी आप इसे अपनी प्रोफ़ाइल के "हाल ही में हटाए गए" भाग से वापस ला (Restore) सकते हैं।'
+              : 'कृपया दोबारा पुष्टि करें — "हाँ, डिलीट करें" दबाने पर यह मुख्य फ़ीड और गैलरी से हट जाएगा।'}
         </p>
 
         <div className="flex items-center gap-2.5 pt-1">
@@ -89,22 +89,27 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="hs-btn flex-1 min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141B] text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+            data-testid="cancel-delete-btn"
+            className="hs-btn flex-1 min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141B] text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
           >
-            रद्द करें
+            <X className="w-3.5 h-3.5 shrink-0" />
+            <span>नहीं, वापस जाएं</span>
           </button>
           <button
             type="button"
             disabled={busy}
             onClick={handlePrimaryAction}
-            className="hs-btn flex-1 min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-60"
+            data-testid="confirm-delete-btn"
+            className="hs-btn flex-1 min-h-[44px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-60"
           >
-            <Trash2 className="w-3.5 h-3.5" />
-            {busy
-              ? 'हटाया जा रहा है...'
-              : requireDoubleConfirm && step === 1
-                ? 'आगे बढ़ें'
-                : 'पक्का हटाएं'}
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {busy
+                ? 'डिलीट हो रहा है...'
+                : requireDoubleConfirm && step === 1
+                  ? 'आगे बढ़ें'
+                  : 'हाँ, डिलीट करें'}
+            </span>
           </button>
         </div>
       </div>

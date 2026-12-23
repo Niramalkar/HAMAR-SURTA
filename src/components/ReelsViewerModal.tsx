@@ -33,6 +33,7 @@ import {
 } from '../utils/mediaHub';
 import { MediaActionsMenu } from './MediaActionsMenu';
 import { ResolvedImg } from './ResolvedMedia';
+import { ShareSheetModal } from './ShareSheetModal';
 
 interface ReelsViewerModalProps {
   videos: PostItem[];
@@ -88,6 +89,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
   const [comments, setComments] = useState<PostComment[]>([]);
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentText, setCommentText] = useState('');
+  const [showShareSheet, setShowShareSheet] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -320,29 +322,18 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
     }
   };
 
-  const handleShare = async () => {
-    const shareUrl = buildPostShareLink(currentVideo.id);
-    const shareText = `${currentVideo.authorName} का वीडियो — हमर सुरता:\n${currentVideo.caption}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: 'हमर सुरता Reels',
-          text: shareText,
-          url: shareUrl,
+  const handleShare = () => {
+    setShowShareSheet(true);
+    if (currentProfile) {
+      void apiFetch<{ sharesCount: number }>(`/api/posts/${currentVideo.id}/share`, {
+        method: 'POST',
+      })
+        .then((res) =>
+          setShareCountMap((prev) => ({ ...prev, [currentVideo.id]: res.sharesCount }))
+        )
+        .catch(() => {
+          // Ignore share counter error
         });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
-      }
-      if (currentProfile) {
-        const res = await apiFetch<{ sharesCount: number }>(
-          `/api/posts/${currentVideo.id}/share`,
-          { method: 'POST' }
-        );
-        setShareCountMap((prev) => ({ ...prev, [currentVideo.id]: res.sharesCount }));
-      }
-      showToast('लिंक शेयर व कॉपी हो गया!');
-    } catch {
-      // Share cancelled
     }
   };
 
@@ -762,6 +753,16 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showShareSheet && (
+        <ShareSheetModal
+          title="वीडियो शेयर करें"
+          shareText={`${currentVideo.authorName} का वीडियो — हमर सुरता:\n${currentVideo.caption}`.trim()}
+          shareUrl={buildPostShareLink(currentVideo.id)}
+          onClose={() => setShowShareSheet(false)}
+          onFeedback={showToast}
+        />
       )}
     </div>
   );

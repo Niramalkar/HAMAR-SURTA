@@ -9,8 +9,9 @@ import { validateMediaFileForType } from '../utils/mediaValidation';
 import { parseVirtualMediaRef } from '../utils/cloudMedia';
 import { resolvePlayableMediaUrl } from '../utils/cloudMediaCache';
 import { FIELD_LIMITS, type PrivateMediaItem, type UserPublic } from '../types';
-import { Lock, Upload, Shield, Trash2, Users, EyeOff, AlertCircle } from 'lucide-react';
+import { Lock, Upload, Shield, Trash2, Users, EyeOff, AlertCircle, MoreVertical, Info } from 'lucide-react';
 import { AdmissionGateBanner } from './AdmissionGateBanner';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface PrivateVaultViewProps {
   currentProfile: UserPublic;
@@ -153,6 +154,11 @@ export const PrivateVaultView: React.FC<PrivateVaultViewProps> = ({
 
   const [manageItem, setManageItem] = useState<PrivateMediaItem | null>(null);
   const [selectedUids, setSelectedUids] = useState<string[]>([]);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<PrivateMediaItem | null>(null);
+  const [deletingId, setDeletingId] = useState(false);
+  const [successMsg, setSuccessMsg] = useState('');
+  const [infoItem, setInfoItem] = useState<PrivateMediaItem | null>(null);
 
   const loadPrivateMedia = async () => {
     setLoading(true);
@@ -233,13 +239,25 @@ export const PrivateVaultView: React.FC<PrivateVaultViewProps> = ({
     }
   };
 
-  const handleDeletePrivate = async (id: string) => {
-    if (!isAdmin) return;
+  const handleConfirmDeletePrivate = async () => {
+    if (!deleteTarget) return;
+    const isOwner = deleteTarget.ownerId === currentProfile.uid;
+    if (!isAdmin && !isOwner) {
+      setError('केवल एडमिन या सामग्री स्वामी (Owner) ही इसे डिलीट कर सकते हैं।');
+      setDeleteTarget(null);
+      return;
+    }
+    setDeletingId(true);
     try {
-      await apiFetch(`/api/private-media/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/private-media/${deleteTarget.id}`, { method: 'DELETE' });
+      setDeleteTarget(null);
+      setSuccessMsg('निजी सामग्री सफलतापूर्वक डिलीट हो गई!');
+      setTimeout(() => setSuccessMsg(''), 3000);
       await loadPrivateMedia();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'हटाया नहीं जा सका।');
+    } finally {
+      setDeletingId(false);
     }
   };
 
@@ -336,6 +354,13 @@ export const PrivateVaultView: React.FC<PrivateVaultViewProps> = ({
         </form>
       )}
 
+      {/* Success Feedback */}
+      {successMsg && (
+        <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200 text-xs font-semibold">
+          {successMsg}
+        </div>
+      )}
+
       {/* Owner's Private Media */}
       <div className="space-y-3">
         <h3 className="text-base font-bold">मेरी निजी फ़ोटो व वीडियो ({myItems.length})</h3>
@@ -361,16 +386,63 @@ export const PrivateVaultView: React.FC<PrivateVaultViewProps> = ({
                         <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">{item.caption}</p>
                       )}
                     </div>
-                    {isAdmin && (
+                    <div className="relative shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleDeletePrivate(item.id)}
-                        aria-label="हटाएं"
-                        className="p-2 rounded-lg text-slate-400 hover:text-red-500"
+                        aria-label="अधिक विकल्प"
+                        onClick={() => setOpenMenuId((cur) => (cur === item.id ? null : item.id))}
+                        className="hs-btn min-h-[38px] min-w-[38px] rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <MoreVertical className="w-5 h-5" />
                       </button>
-                    )}
+
+                      {openMenuId === item.id && (
+                        <div
+                          role="menu"
+                          className="hs-modal-pop absolute right-0 top-full mt-1.5 w-52 z-40 bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl py-1.5 overflow-hidden text-xs font-semibold"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              setManageItem(item);
+                              setSelectedUids(item.allowedViewerUids || []);
+                            }}
+                            className="w-full min-h-[40px] px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            <Users className="w-4 h-4 text-[#146C53]" />
+                            <span>अनुमति प्रबंधित करें</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              setInfoItem(item);
+                            }}
+                            className="w-full min-h-[40px] px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            <Info className="w-4 h-4 text-slate-500" />
+                            <span>विवरण देखें</span>
+                          </button>
+                          {(isAdmin || item.ownerId === currentProfile.uid) && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                setDeleteTarget(item);
+                              }}
+                              className="w-full min-h-[40px] px-3.5 py-2 text-left flex items-center gap-2.5 text-slate-700 dark:text-slate-200 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400"
+                            >
+                              <Trash2 className="w-4 h-4 text-slate-500" />
+                              <span>डिलीट करें</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -478,6 +550,49 @@ export const PrivateVaultView: React.FC<PrivateVaultViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* Private Item Info Modal */}
+      {infoItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInfoItem(null);
+          }}
+        >
+          <div className="hs-modal-pop bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-sm w-full p-5 space-y-3">
+            <h3 className="text-base font-bold">{infoItem.title}</h3>
+            {infoItem.caption && (
+              <p className="text-xs text-slate-600 dark:text-slate-300">{infoItem.caption}</p>
+            )}
+            <p className="text-xs text-slate-500">
+              स्वामी: {infoItem.ownerName} · अनुमति प्राप्त सदस्य: {infoItem.allowedViewerUids.length}
+            </p>
+            <button
+              type="button"
+              onClick={() => setInfoItem(null)}
+              className="hs-btn w-full min-h-[40px] rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
+            >
+              बंद करें
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Safe Delete Confirmation Popup for Private Media */}
+      {deleteTarget && (
+        <ConfirmDeleteModal
+          title={
+            deleteTarget.mediaType === 'video'
+              ? 'क्या आप वाकई इस निजी वीडियो को डिलीट करना चाहते हैं?'
+              : 'क्या आप वाकई इस निजी फ़ोटो को डिलीट करना चाहते हैं?'
+          }
+          itemLabel={deleteTarget.title}
+          isPermanent={true}
+          requireDoubleConfirm={false}
+          busy={deletingId}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={handleConfirmDeletePrivate}
+        />
       )}
     </div>
   );

@@ -2041,12 +2041,18 @@ async function startServer() {
     res.json({ ok: true, post: serializePost(post, caller.uid) });
   });
 
-  // STRICT: ONLY Admitter can permanently delete any photo or post!
-  app.delete('/api/posts/:postId', requireAdmitter, (req: Request, res: Response) => {
+  // STRICT: Only Owner or Admitter/Admin can delete a photo, video, or post!
+  app.delete('/api/posts/:postId', requireAuth, (req: Request, res: Response) => {
+    const caller = (req as Request & { caller: StoredUser }).caller;
     const postId = String(req.params.postId || '');
     const idx = store.posts.findIndex((p) => p.id === postId);
     if (idx === -1) {
       res.status(404).json({ error: 'पोस्ट नहीं मिली।' });
+      return;
+    }
+    const target = store.posts[idx];
+    if (caller.role !== 'admitter' && target.authorId !== caller.uid) {
+      res.status(403).json({ error: 'केवल एडमिटर या पोस्ट स्वामी (Owner) ही इसे डिलीट कर सकते हैं।' });
       return;
     }
     const [removed] = store.posts.splice(idx, 1);
@@ -2335,7 +2341,17 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.delete('/api/stories/:storyId', requireAdmitter, (req: Request, res: Response) => {
+  app.delete('/api/stories/:storyId', requireAuth, (req: Request, res: Response) => {
+    const caller = (req as Request & { caller: StoredUser }).caller;
+    const targetStory = store.stories.find((s) => s.id === req.params.storyId);
+    if (!targetStory) {
+      res.status(404).json({ error: 'स्टोरी नहीं मिली।' });
+      return;
+    }
+    if (caller.role !== 'admitter' && targetStory.authorId !== caller.uid) {
+      res.status(403).json({ error: 'यह स्टोरी हटाने का अधिकार नहीं है।' });
+      return;
+    }
     store.stories = store.stories.filter((s) => s.id !== req.params.storyId);
     saveStore(store);
     broadcastLiveEvent('feed_updated', { reason: 'story_deleted' });
@@ -2498,7 +2514,17 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.delete('/api/private-media/:mediaId', requireAdmitter, (req: Request, res: Response) => {
+  app.delete('/api/private-media/:mediaId', requireAuth, (req: Request, res: Response) => {
+    const caller = (req as Request & { caller: StoredUser }).caller;
+    const item = store.privateMedia.find((m) => m.id === req.params.mediaId);
+    if (!item) {
+      res.status(404).json({ error: 'निजी मीडिया नहीं मिला।' });
+      return;
+    }
+    if (caller.role !== 'admitter' && item.ownerId !== caller.uid) {
+      res.status(403).json({ error: 'केवल एडमिटर या स्वामी (Owner) ही इसे डिलीट कर सकते हैं।' });
+      return;
+    }
     store.privateMedia = store.privateMedia.filter((m) => m.id !== req.params.mediaId);
     saveStore(store);
     res.json({ ok: true });

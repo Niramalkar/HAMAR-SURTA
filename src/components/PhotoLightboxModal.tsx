@@ -29,6 +29,7 @@ import {
   resolveSwipeDirection,
 } from '../utils/mediaHub';
 import { MediaActionsMenu } from './MediaActionsMenu';
+import { ShareSheetModal } from './ShareSheetModal';
 
 interface PhotoLightboxModalProps {
   photos: PostItem[];
@@ -80,6 +81,7 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
   const [comments, setComments] = useState<PostComment[]>([]);
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentText, setCommentText] = useState('');
+  const [showShareSheet, setShowShareSheet] = useState(false);
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null);
@@ -330,29 +332,18 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
     }
   };
 
-  const handleShare = async () => {
-    const shareUrl = buildPostShareLink(currentPhoto.id);
-    const shareText = `${currentPhoto.authorName} की फ़ोटो — हमर सुरता:\n${currentPhoto.caption}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: 'हमर सुरता',
-          text: shareText,
-          url: shareUrl,
+  const handleShare = () => {
+    setShowShareSheet(true);
+    if (currentProfile) {
+      void apiFetch<{ sharesCount: number }>(`/api/posts/${currentPhoto.id}/share`, {
+        method: 'POST',
+      })
+        .then((res) =>
+          setShareCountMap((prev) => ({ ...prev, [currentPhoto.id]: res.sharesCount }))
+        )
+        .catch(() => {
+          // Ignore share counter error
         });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
-      }
-      if (currentProfile) {
-        const res = await apiFetch<{ sharesCount: number }>(
-          `/api/posts/${currentPhoto.id}/share`,
-          { method: 'POST' }
-        );
-        setShareCountMap((prev) => ({ ...prev, [currentPhoto.id]: res.sharesCount }));
-      }
-      showToast('लिंक शेयर व कॉपी हो गया!');
-    } catch {
-      // Cancelled
     }
   };
 
@@ -693,6 +684,16 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showShareSheet && (
+        <ShareSheetModal
+          title="फ़ोटो शेयर करें"
+          shareText={`${currentPhoto.authorName} की फ़ोटो — हमर सुरता:\n${currentPhoto.caption}`.trim()}
+          shareUrl={buildPostShareLink(currentPhoto.id)}
+          onClose={() => setShowShareSheet(false)}
+          onFeedback={showToast}
+        />
       )}
     </div>
   );

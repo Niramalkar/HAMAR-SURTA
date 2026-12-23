@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { apiFetch, formatRelativeTime } from '../services/api';
 import type { StoryItem, StoryReaction, StoryView, UserPublic } from '../types';
 import { ResolvedImg, ResolvedVideo } from './ResolvedMedia';
-import { Plus, X, Eye, Trash2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Plus, X, Eye, Trash2, ChevronLeft, ChevronRight, MoreVertical } from 'lucide-react';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface StoriesBarProps {
   stories: StoryItem[];
@@ -27,6 +28,9 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   const [views, setViews] = useState<StoryView[]>([]);
   const [reactions, setReactions] = useState<StoryReaction[]>([]);
   const [showViewersDrawer, setShowViewersDrawer] = useState(false);
+  const [showStoryMenu, setShowStoryMenu] = useState(false);
+  const [confirmDeleteStory, setConfirmDeleteStory] = useState<StoryItem | null>(null);
+  const [deletingStory, setDeletingStory] = useState(false);
   const [reactionSent, setReactionSent] = useState('');
 
   const activeStory = activeIndex !== null ? stories[activeIndex] || null : null;
@@ -35,6 +39,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     if (!activeStory) return;
     setReactionSent('');
     setShowViewersDrawer(false);
+    setShowStoryMenu(false);
 
     if (!currentProfile?.uid) {
       setViews([]);
@@ -74,7 +79,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   };
 
   const handleDeleteStory = async (story: StoryItem) => {
-    if (!isAdmin) return;
+    if (!currentProfile || (!isAdmin && story.authorId !== currentProfile.uid)) return;
     try {
       await apiFetch(`/api/stories/${story.id}`, { method: 'DELETE' });
       setActiveIndex(null);
@@ -197,15 +202,36 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
                     <span className="tabular-nums">{views.length}</span>
                   </button>
                 )}
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteStory(activeStory)}
-                    aria-label="स्टोरी हटाएं"
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white/15 hover:bg-red-600/80"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                {currentProfile && (isAdmin || activeStory.authorId === currentProfile.uid) && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setShowStoryMenu((v) => !v)}
+                      aria-label="अधिक विकल्प"
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25"
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+                    {showStoryMenu && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 top-full mt-1.5 w-44 z-50 bg-white dark:bg-[#171A21] text-slate-800 dark:text-slate-100 rounded-2xl shadow-2xl py-1.5 overflow-hidden border border-slate-200 dark:border-slate-700"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowStoryMenu(false);
+                            setConfirmDeleteStory(activeStory);
+                          }}
+                          className="w-full min-h-[40px] px-3.5 py-2 text-left text-xs font-semibold flex items-center gap-2 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600"
+                        >
+                          <Trash2 className="w-4 h-4 text-slate-500" />
+                          <span>डिलीट करें</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
                 <button
                   type="button"
@@ -326,6 +352,28 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {confirmDeleteStory && (
+        <ConfirmDeleteModal
+          title="क्या आप वाकई इस स्टोरी को डिलीट करना चाहते हैं?"
+          itemLabel="यह स्टोरी"
+          isPermanent={true}
+          requireDoubleConfirm={false}
+          busy={deletingStory}
+          onCancel={() => {
+            if (!deletingStory) setConfirmDeleteStory(null);
+          }}
+          onConfirm={async () => {
+            setDeletingStory(true);
+            try {
+              await handleDeleteStory(confirmDeleteStory);
+              setConfirmDeleteStory(null);
+            } finally {
+              setDeletingStory(false);
+            }
+          }}
+        />
       )}
     </>
   );

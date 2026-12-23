@@ -501,7 +501,7 @@ service cloud.firestore {
             incoming().sharesCount == existing().sharesCount + 1
           )
         );
-      allow delete: if isVerified() && isValidId(postId) && isAdmin();
+      allow delete: if isVerified() && isValidId(postId) && (existing().authorId == request.auth.uid || isAdmin());
 
       match /likes/{uid} {
         allow get: if isSignedIn() && isValidId(postId) && isValidId(uid) &&

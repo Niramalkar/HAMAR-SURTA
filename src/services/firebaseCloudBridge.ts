@@ -1652,8 +1652,9 @@ export async function handleFirebaseCloudFetch(
       }
 
       if (!subRoute && method === 'DELETE') {
-        if (caller.role !== 'admitter') {
-          return jsonResponse({ error: 'केवल एडमिटर ही पोस्ट को स्थायी रूप से हटा सकते हैं।' }, 403);
+        const isOwner = String(postData.authorId || '') === caller.uid;
+        if (caller.role !== 'admitter' && !isOwner) {
+          return jsonResponse({ error: 'केवल एडमिटर या पोस्ट स्वामी (Owner) ही इसे डिलीट कर सकते हैं।' }, 403);
         }
         try {
           await deleteDoc(postRef);

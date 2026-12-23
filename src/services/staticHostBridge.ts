@@ -1194,7 +1194,9 @@ async function handleStaticFetch(input: RequestInfo | URL, init?: RequestInit): 
     }
 
     if (!subRoute && method === 'DELETE') {
-      if (user.role !== 'admitter') return jsonResponse({ error: 'केवल एडमिटर पोस्ट हटा सकते हैं।' }, 403);
+      if (user.role !== 'admitter' && post.authorId !== user.uid) {
+        return jsonResponse({ error: 'केवल एडमिटर या पोस्ट स्वामी (Owner) ही इसे डिलीट कर सकते हैं।' }, 403);
+      }
       store.posts = store.posts.filter((p) => p.id !== postId);
       saveStore(store);
       const mRef = parseVirtualMediaRef(post.mediaUrl);
