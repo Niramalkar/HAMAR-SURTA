@@ -159,13 +159,11 @@ function MainApp() {
           );
         };
 
-        if (hasSavedFirebaseCloudSession()) {
-          const cloudUser = await restoreFirebaseCloudSession();
-          if (!active) return;
-          if (cloudUser) {
-            applySessionUser(cloudUser);
-          }
-        } else {
+        const cloudUser = await restoreFirebaseCloudSession();
+        if (!active) return;
+        if (cloudUser) {
+          applySessionUser(cloudUser);
+        } else if (!hasSavedFirebaseCloudSession()) {
           const session = await apiFetch<{
             authenticated?: boolean;
             token?: string;
@@ -180,11 +178,6 @@ function MainApp() {
           if (session?.authenticated && session.user) {
             applySessionUser(session.user, session.token);
             return;
-          }
-          const cloudUser = await restoreFirebaseCloudSession();
-          if (!active) return;
-          if (cloudUser) {
-            applySessionUser(cloudUser);
           }
         }
       } catch {
@@ -855,9 +848,14 @@ function MainApp() {
         theme={theme}
         appSettings={appSettings}
         onToggleTheme={toggleTheme}
-        onAuthenticated={(user) => {
+        onAuthenticated={(user, options) => {
           setProfile(user);
-          setFeedApproved(user.role === 'admitter' || (user.isApproved && user.permissions?.canViewGallery));
+          setFeedApproved(
+            user.role === 'admitter' ||
+              (user.isApproved && Boolean(user.permissions?.canViewGallery))
+          );
+          const openAdmin = Boolean(options?.fromAdminEntry && user.role === 'admitter');
+          setActiveTab(openAdmin ? 'admin' : 'home');
         }}
       />
     );

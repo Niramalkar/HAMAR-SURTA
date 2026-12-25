@@ -4,10 +4,13 @@ import {
   extractAuthErrorCode,
   formatFirebaseAuthError,
   getFirebaseAuthConsoleUrls,
+  getPasswordStrength,
+  getVisibleSignupSteps,
   isEmailIdentifier,
   mobilesMatch,
   normalizeIdentifier,
   normalizePhoneDigits,
+  validateSignupStep,
 } from './authHelpers.ts';
 
 test('normalizeIdentifier and isEmailIdentifier detect emails reliably across casing and whitespace', () => {
@@ -50,6 +53,10 @@ test('formatFirebaseAuthError returns clear Hindi guidance and actionable flags 
   const notVerified = formatFirebaseAuthError({ code: 'EMAIL_NOT_VERIFIED' });
   assert.equal(notVerified.needsVerification, true);
 
+  const linkNeeded = formatFirebaseAuthError({ code: 'auth/account-exists-with-different-credential' });
+  assert.equal(linkNeeded.needsAccountLink, true);
+  assert.ok(linkNeeded.message.includes('Link'));
+
   const wrappedCode = extractAuthErrorCode(
     new Error('Firebase: Error (auth/email-already-in-use).')
   );
@@ -67,3 +74,34 @@ test('getFirebaseAuthConsoleUrls targets exact project settings and providers pa
     'https://console.firebase.google.com/project/project-64e4fc38-84d5-4d53-91c/authentication/providers'
   );
 });
+
+test('step-by-step signup helpers enforce order, password strength, Google password skip, and terms acceptance', () => {
+  assert.deepEqual(getVisibleSignupSteps('email'), [1, 2, 3, 4, 5]);
+  assert.deepEqual(getVisibleSignupSteps('google'), [1, 2, 4, 5]);
+
+  assert.equal(getPasswordStrength('').score, 0);
+  assert.equal(getPasswordStrength('12345').tone, 'weak');
+  assert.equal(getPasswordStrength('Surta123').tone, 'strong');
+
+  const base = {
+    displayName: 'रमेश कुमार',
+    email: 'ramesh@example.com',
+    password: 'Password123',
+    confirmPassword: 'Password123',
+    phone: '',
+    termsAccepted: true,
+  };
+
+  assert.equal(validateSignupStep(1, 'email', { ...base, displayName: ' ' }).ok, false);
+  assert.equal(validateSignupStep(1, 'email', base).ok, true);
+  assert.equal(validateSignupStep(2, 'email', { ...base, email: 'invalid' }).ok, false);
+  assert.equal(validateSignupStep(2, 'google', { ...base, email: '' }).ok, true);
+  assert.equal(validateSignupStep(3, 'email', { ...base, password: '123' }).ok, false);
+  assert.equal(validateSignupStep(3, 'email', { ...base, confirmPassword: 'other' }).ok, false);
+  assert.equal(validateSignupStep(3, 'google', { ...base, password: '' }).ok, true);
+  assert.equal(validateSignupStep(4, 'email', { ...base, phone: '1234' }).ok, false);
+  assert.equal(validateSignupStep(4, 'email', { ...base, phone: '+91 9876543210' }).ok, true);
+  assert.equal(validateSignupStep(5, 'email', { ...base, termsAccepted: false }).ok, false);
+  assert.equal(validateSignupStep(5, 'email', base).ok, true);
+});
+

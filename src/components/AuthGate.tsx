@@ -1,66 +1,89 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { ConfirmationResult } from 'firebase/auth';
 import { BrandLogo } from './BrandLogo';
-import { apiFetch, setAuthToken } from '../services/api';
 import {
   checkEmailVerificationCloud,
+  clearPendingLinkCredential,
   clearPendingSignupAvatar,
   getFirebaseAuthorizedDomainsConsoleUrl,
   getFirebaseSignInProvidersConsoleUrl,
+  getPendingLinkEmail,
   registerWithEmailCloud,
   resendVerificationEmailCloud,
   sendPasswordResetCloud,
-  sendPhoneOtpCloud,
   signInWithEmailCloud,
   signInWithGoogleCloud,
-  verifyPhoneOtpCloud,
+  signInWithGoogleForSignup,
+  signOutFirebaseCloud,
+  updateOnboardingProfileCloud,
 } from '../services/firebaseCloudBridge';
-import { isStaticHostMode } from '../services/staticHostBridge';
 import { resolveBackgroundPresentation } from '../utils/accessControl';
-import { formatFirebaseAuthError, isEmailIdentifier } from '../utils/authHelpers';
+import {
+  formatFirebaseAuthError,
+  getPasswordStrength,
+  getVisibleSignupSteps,
+  isEmailIdentifier,
+  validateSignupStep,
+  type SignupMethod,
+  type SignupStepNumber,
+} from '../utils/authHelpers';
 import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { ResolvedImg } from './ResolvedMedia';
 import {
   FIELD_LIMITS,
-  MOBILE_PATTERN,
-  USERNAME_PATTERN,
   type AppSettings,
   type UserPublic,
 } from '../types';
 import {
-  ShieldCheck,
   Lock,
   User as UserIcon,
   Phone,
-  AtSign,
   MapPin,
   Sun,
   Moon,
-  ArrowRight,
   AlertCircle,
-  FileText,
-  Sparkles,
-  Cloud,
-  Music,
   Mail,
   Eye,
   EyeOff,
   CheckCircle2,
   RefreshCw,
   Camera,
-  ChevronDown,
-  ChevronUp,
-  Smartphone,
+  ArrowLeft,
+  ArrowRight,
+  ShieldCheck,
+  Cloud,
+  Music,
+  Sparkles,
 } from 'lucide-react';
 
 interface AuthGateProps {
   theme: 'light' | 'dark';
   appSettings: AppSettings;
   onToggleTheme: () => void;
-  onAuthenticated: (user: UserPublic) => void;
+  onAuthenticated: (user: UserPublic, options?: { fromAdminEntry?: boolean }) => void;
 }
 
-const RECAPTCHA_CONTAINER_ID = 'hs-recaptcha-container';
+type AuthView = 'login' | 'admin' | 'signup' | 'reset';
+
+const GoogleMark: React.FC = () => (
+  <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+    />
+    <path
+      fill="#34A853"
+      d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+    />
+  </svg>
+);
 
 export const AuthGate: React.FC<AuthGateProps> = ({
   theme,
@@ -68,60 +91,36 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   onToggleTheme,
   onAuthenticated,
 }) => {
-  // Primary unified Firebase Cloud Auth tab
-  const [cloudTab, setCloudTab] = useState<'login' | 'signup' | 'phone' | 'reset'>('login');
+  const [view, setView] = useState<AuthView>('login');
+  const [resetReturnView, setResetReturnView] = useState<'login' | 'admin'>('login');
 
-  // Firebase Email / Signup fields
-  const [cloudEmail, setCloudEmail] = useState('');
-  const [cloudPassword, setCloudPassword] = useState('');
-  const [cloudDisplayName, setCloudDisplayName] = useState('');
-  const [cloudPhone, setCloudPhone] = useState('');
-  const [cloudCity, setCloudCity] = useState('रायपुर');
-  const [cloudReason, setCloudReason] = useState(
-    'छत्तीसगढ़ी संस्कृति, श्लोक व पारिवारिक यादें साझा करने हेतु एडमिशन अनुरोध।'
-  );
-  const [cloudIsArtist, setCloudIsArtist] = useState(false);
-  const [cloudAvatarFile, setCloudAvatarFile] = useState<File | null>(null);
-  const [cloudAvatarPreview, setCloudAvatarPreview] = useState('');
-  const [showCloudPassword, setShowCloudPassword] = useState(false);
-  const [pendingVerifyEmail, setPendingVerifyEmail] = useState('');
-  const avatarInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Firebase Phone OTP fields
-  const [otpPhone, setOtpPhone] = useState('');
-  const [otpDisplayName, setOtpDisplayName] = useState('');
-  const [otpCity, setOtpCity] = useState('रायपुर');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpConfirmation, setOtpConfirmation] = useState<ConfirmationResult | null>(null);
-
-  // Collapsed legacy local login section
-  const [showLegacyLocal, setShowLegacyLocal] = useState(false);
-  const [legacyMode, setLegacyMode] = useState<'login' | 'request' | 'admitter'>('login');
-  const [identifier, setIdentifier] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [showLoginPassword, setShowLoginPassword] = useState(false);
-
-  const [displayName, setDisplayName] = useState('');
-  const [username, setUsername] = useState('');
-  const [mobile, setMobile] = useState('');
-  const [city, setCity] = useState('रायपुर');
+  // Shared Firebase Auth fields
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [showSignupPassword, setShowSignupPassword] = useState(false);
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Step-by-step Registration state
+  const [signupStep, setSignupStep] = useState<SignupStepNumber>(1);
+  const [signupMethod, setSignupMethod] = useState<SignupMethod | null>(null);
+  const [googleSignupUser, setGoogleSignupUser] = useState<UserPublic | null>(null);
+  const [displayName, setDisplayName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [city, setCity] = useState('रायपुर');
   const [reason, setReason] = useState(
-    'छत्तीसगढ़ी संस्कृति, श्लोक व पारिवारिक यादें साझा करने हेतु एडमिशन अनुरोध।'
+    'छत्तीसगढ़ी संस्कृति, श्लोक व पारिवारिक यादें साझा करने हेतु अनुरोध।'
   );
   const [isArtist, setIsArtist] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState('');
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const [completedUser, setCompletedUser] = useState<UserPublic | null>(null);
 
-  const [admitterClaimed, setAdmitterClaimed] = useState<boolean | null>(null);
-  const [admitterAvatar, setAdmitterAvatar] = useState('');
-  const [admitterNameHint, setAdmitterNameHint] = useState('हमर सुरता एडमिटर');
-  const [admitterMobile, setAdmitterMobile] = useState('');
-  const [admitterPassword, setAdmitterPassword] = useState('');
-  const [showAdmitterPassword, setShowAdmitterPassword] = useState(false);
-  const [admitterDisplayName, setAdmitterDisplayName] = useState('हमर सुरता एडमिटर');
-
+  // Status & feedback
   const [loading, setLoading] = useState(false);
-  const [cloudLoading, setCloudLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [unauthorizedDomain, setUnauthorizedDomain] = useState('');
@@ -134,6 +133,41 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setProviderDisabled(false);
   };
 
+  const resetSignupWizard = async (shouldSignOutPendingGoogle = false) => {
+    if (shouldSignOutPendingGoogle && googleSignupUser && !completedUser) {
+      await signOutFirebaseCloud();
+    }
+    setSignupStep(1);
+    setSignupMethod(null);
+    setGoogleSignupUser(null);
+    setCompletedUser(null);
+    setConfirmPassword('');
+    setTermsAccepted(false);
+  };
+
+  const switchView = (next: AuthView) => {
+    clearFeedback();
+    if (view === 'signup' && next !== 'signup' && googleSignupUser && !completedUser) {
+      void signOutFirebaseCloud();
+      setGoogleSignupUser(null);
+    }
+    if (next === 'reset') {
+      setResetReturnView(view === 'admin' ? 'admin' : 'login');
+    }
+    if (next !== 'login' && next !== 'admin') {
+      clearPendingLinkCredential();
+    }
+    if (next === 'signup') {
+      setSignupStep(1);
+      setSignupMethod(null);
+      setCompletedUser(null);
+      setGoogleSignupUser(null);
+      setTermsAccepted(false);
+      setPendingVerifyEmail('');
+    }
+    setView(next);
+  };
+
   const applyFirebaseError = (err: unknown, fallbackEmail = '') => {
     const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
     const formatted = formatFirebaseAuthError(err, currentHost);
@@ -143,30 +177,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     if (formatted.needsVerification && fallbackEmail) {
       setPendingVerifyEmail(fallbackEmail);
     }
+    if (formatted.needsAccountLink) {
+      const conflictEmail = getPendingLinkEmail();
+      if (conflictEmail) setEmail(conflictEmail);
+      setView('login');
+    }
   };
 
   useEffect(() => {
-    apiFetch<{ claimed: boolean; admitterName: string; admitterAvatar: string }>(
-      '/api/auth/admitter-status'
-    )
-      .then((res) => {
-        setAdmitterClaimed(res.claimed);
-        setAdmitterNameHint(res.admitterName || 'हमर सुरता एडमिटर');
-        setAdmitterAvatar(res.admitterAvatar || '');
-      })
-      .catch(() => {
-        setAdmitterClaimed(isStaticHostMode() ? false : true);
-      });
-  }, []);
-
-  useEffect(() => {
     return () => {
-      if (cloudAvatarPreview) {
-        URL.revokeObjectURL(cloudAvatarPreview);
+      if (avatarPreview) {
+        URL.revokeObjectURL(avatarPreview);
       }
       clearPendingSignupAvatar();
     };
-  }, [cloudAvatarPreview]);
+  }, [avatarPreview]);
 
   const handleAvatarPicked = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -179,242 +204,43 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setError('प्रोफ़ाइल फ़ोटो 10 MB से छोटी होनी चाहिए।');
       return;
     }
-    if (cloudAvatarPreview) {
-      URL.revokeObjectURL(cloudAvatarPreview);
+    if (avatarPreview) {
+      URL.revokeObjectURL(avatarPreview);
     }
-    setCloudAvatarFile(file);
-    setCloudAvatarPreview(URL.createObjectURL(file));
+    setAvatarFile(file);
+    setAvatarPreview(URL.createObjectURL(file));
     setError('');
   };
 
-  const handleGoogleCloudLogin = async () => {
+  // --- Shared Google Sign-In (User Login & Admin Login) ---
+  const handleGoogleSignIn = async (fromAdminEntry: boolean) => {
     clearFeedback();
-    setCloudLoading(true);
+    setGoogleLoading(true);
     try {
       const user = await signInWithGoogleCloud();
+      if (fromAdminEntry && user.role !== 'admitter') {
+        await signOutFirebaseCloud();
+        setError(
+          'इस Google खाते के पास एडमिटर (Admin) अधिकार नहीं हैं। सामान्य सदस्य लॉगिन के लिए "सामान्य लॉगिन पर वापस जाएं" चुनें।'
+        );
+        return;
+      }
       setPendingVerifyEmail('');
-      onAuthenticated(user);
+      onAuthenticated(user, { fromAdminEntry });
     } catch (err) {
       applyFirebaseError(err);
     } finally {
-      setCloudLoading(false);
+      setGoogleLoading(false);
     }
   };
 
-  const handleCloudEmailSubmit = async (e: React.FormEvent) => {
+  // --- Shared Email/Password Login (User Login & Admin Login) ---
+  const handleLoginSubmit = async (e: React.FormEvent, fromAdminEntry: boolean) => {
     e.preventDefault();
     clearFeedback();
-    const cleanEmail = cloudEmail.trim().toLowerCase();
+    const cleanEmail = email.trim().toLowerCase();
     if (!isEmailIdentifier(cleanEmail)) {
       setError('कृपया सही ईमेल पता दर्ज करें (उदा. name@gmail.com)।');
-      return;
-    }
-
-    if (cloudTab === 'reset') {
-      setCloudLoading(true);
-      try {
-        await sendPasswordResetCloud(cleanEmail);
-        setNotice(
-          `${cleanEmail} पर पासवर्ड रीसेट लिंक भेज दिया गया है। कृपया ईमेल (या Spam फ़ोल्डर) देखकर नया पासवर्ड सेट करें।`
-        );
-      } catch (err) {
-        applyFirebaseError(err);
-      } finally {
-        setCloudLoading(false);
-      }
-      return;
-    }
-
-    if (cloudPassword.length < 6) {
-      setError('पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।');
-      return;
-    }
-
-    if (cloudTab === 'signup') {
-      if (!appSettings.allowRegistrations) {
-        setError('एडमिटर द्वारा नए पंजीकरण अभी अस्थायी रूप से बंद किए गए हैं।');
-        return;
-      }
-      if (!cloudDisplayName.trim()) {
-        setError('कृपया अपना पूरा नाम दर्ज करें।');
-        return;
-      }
-      const cleanPhone = cloudPhone.trim();
-      if (cleanPhone && !MOBILE_PATTERN.test(cleanPhone.replace(/[\s-]/g, ''))) {
-        setError('कृपया सही मोबाइल नंबर दर्ज करें (या इसे खाली छोड़ दें)।');
-        return;
-      }
-      setCloudLoading(true);
-      try {
-        const res = await registerWithEmailCloud({
-          displayName: cloudDisplayName.trim(),
-          email: cleanEmail,
-          password: cloudPassword,
-          phone: cleanPhone,
-          city: cloudCity.trim() || 'छत्तीसगढ़',
-          isArtist: cloudIsArtist,
-          reason: cloudReason.trim(),
-          avatarFile: cloudAvatarFile,
-        });
-        setPendingVerifyEmail(res.email);
-        setNotice(
-          `खाता बन गया! ${res.email} पर सत्यापन (Verification) लिंक भेजा गया है। लिंक पर क्लिक करने के बाद नीचे "सत्यापन जांचें" दबाएं।`
-        );
-      } catch (err) {
-        applyFirebaseError(err, cleanEmail);
-      } finally {
-        setCloudLoading(false);
-      }
-      return;
-    }
-
-    setCloudLoading(true);
-    try {
-      const user = await signInWithEmailCloud(cleanEmail, cloudPassword);
-      setPendingVerifyEmail('');
-      onAuthenticated(user);
-    } catch (err) {
-      applyFirebaseError(err, cleanEmail);
-    } finally {
-      setCloudLoading(false);
-    }
-  };
-
-  const handleSendPhoneOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    clearFeedback();
-    if (!otpPhone.trim()) {
-      setError('कृपया अपना 10 अंकों का मोबाइल नंबर दर्ज करें।');
-      return;
-    }
-    setCloudLoading(true);
-    try {
-      const conf = await sendPhoneOtpCloud(otpPhone.trim(), RECAPTCHA_CONTAINER_ID);
-      setOtpConfirmation(conf);
-      setOtpCode('');
-      setNotice('आपके मोबाइल नंबर पर 6 अंकों का SMS OTP भेज दिया गया है।');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'OTP भेजने में समस्या हुई।');
-    } finally {
-      setCloudLoading(false);
-    }
-  };
-
-  const handleVerifyPhoneOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    clearFeedback();
-    if (!otpConfirmation) {
-      setError('कृपया पहले OTP मंगाएं।');
-      return;
-    }
-    setCloudLoading(true);
-    try {
-      const user = await verifyPhoneOtpCloud(otpConfirmation, otpCode, {
-        displayName: otpDisplayName.trim(),
-        city: otpCity.trim() || 'छत्तीसगढ़',
-      });
-      setOtpConfirmation(null);
-      onAuthenticated(user);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'OTP सत्यापन असफल रहा।');
-    } finally {
-      setCloudLoading(false);
-    }
-  };
-
-  const handleResendVerification = async () => {
-    clearFeedback();
-    setCloudLoading(true);
-    try {
-      await resendVerificationEmailCloud();
-      setNotice('सत्यापन ईमेल दोबारा भेज दिया गया है। कृपया इनबॉक्स या Spam फ़ोल्डर जांचें।');
-    } catch (err) {
-      applyFirebaseError(err, pendingVerifyEmail);
-    } finally {
-      setCloudLoading(false);
-    }
-  };
-
-  const handleCheckVerification = async () => {
-    clearFeedback();
-    setCloudLoading(true);
-    try {
-      const user = await checkEmailVerificationCloud();
-      setPendingVerifyEmail('');
-      onAuthenticated(user);
-    } catch (err) {
-      applyFirebaseError(err, pendingVerifyEmail);
-    } finally {
-      setCloudLoading(false);
-    }
-  };
-
-  const handleLegacyUserLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    clearFeedback();
-    const cleanId = identifier.trim();
-    if (!cleanId || !loginPassword) {
-      setError('कृपया यूजरनेम, ईमेल या मोबाइल नंबर और पासवर्ड दर्ज करें।');
-      return;
-    }
-
-    if (isEmailIdentifier(cleanId)) {
-      setCloudLoading(true);
-      try {
-        const user = await signInWithEmailCloud(cleanId, loginPassword);
-        setPendingVerifyEmail('');
-        onAuthenticated(user);
-      } catch (err) {
-        applyFirebaseError(err, cleanId.toLowerCase());
-      } finally {
-        setCloudLoading(false);
-      }
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await apiFetch<{ token: string; user: UserPublic }>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({
-          identifier: cleanId,
-          password: loginPassword,
-        }),
-      });
-      setAuthToken(res.token);
-      onAuthenticated(res.user);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'लॉगिन असफल रहा।');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleLegacyRequestSignup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    clearFeedback();
-    if (!appSettings.allowRegistrations) {
-      setError('एडमिटर द्वारा नए पंजीकरण अभी अस्थायी रूप से बंद किए गए हैं।');
-      return;
-    }
-    const cleanName = displayName.trim();
-    const cleanUser = username.trim().toLowerCase();
-    const cleanMobile = mobile.trim();
-
-    if (!cleanName || cleanName.length > FIELD_LIMITS.displayNameMax) {
-      setError('कृपया अपना पूरा नाम दर्ज करें।');
-      return;
-    }
-    if (
-      cleanUser.length < FIELD_LIMITS.usernameMin ||
-      cleanUser.length > FIELD_LIMITS.usernameMax ||
-      !USERNAME_PATTERN.test(cleanUser)
-    ) {
-      setError('यूजर आईडी केवल अंग्रेज़ी अक्षर, अंक, _ या . में होनी चाहिए।');
-      return;
-    }
-    if (!MOBILE_PATTERN.test(cleanMobile)) {
-      setError('कृपया मान्य मोबाइल नंबर दर्ज करें।');
       return;
     }
     if (password.length < 6) {
@@ -424,75 +250,230 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
     setLoading(true);
     try {
-      const res = await apiFetch<{ token: string; user: UserPublic }>('/api/auth/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          displayName: cleanName,
-          username: cleanUser,
-          mobile: cleanMobile,
-          city: city.trim() || 'छत्तीसगढ़',
-          password,
-          isArtist,
-          reason: reason.trim(),
-        }),
-      });
-      setAuthToken(res.token);
-      onAuthenticated(res.user);
+      const user = await signInWithEmailCloud(cleanEmail, password);
+      if (fromAdminEntry && user.role !== 'admitter') {
+        await signOutFirebaseCloud();
+        setError(
+          'इस खाते के पास एडमिटर (Admin) अधिकार नहीं हैं। सामान्य सदस्य के रूप में जुड़ने के लिए "सामान्य लॉगिन पर वापस जाएं" चुनें।'
+        );
+        return;
+      }
+      setPendingVerifyEmail('');
+      onAuthenticated(user, { fromAdminEntry });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'अनुरोध भेजने में समस्या हुई।');
+      applyFirebaseError(err, cleanEmail);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleLegacyAdmitterSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // --- Step-by-Step Registration Handlers ---
+  const visibleSteps = getVisibleSignupSteps(signupMethod);
+  const currentStepIdx = Math.max(0, visibleSteps.indexOf(signupStep));
+  const totalWizardSteps = visibleSteps.length;
+  const passwordStrength = getPasswordStrength(password);
+
+  const handleSignupNextStep = (targetMethod?: SignupMethod) => {
     clearFeedback();
-    const cleanId = admitterMobile.trim();
-    if (!cleanId || admitterPassword.length < 6) {
-      setError('कृपया एडमिटर ईमेल या मोबाइल नंबर और कम से कम 6 अक्षरों का पासवर्ड दर्ज करें।');
+    const effectiveMethod = targetMethod || signupMethod;
+    const validation = validateSignupStep(signupStep, effectiveMethod, {
+      displayName,
+      email,
+      password,
+      confirmPassword,
+      phone,
+      termsAccepted,
+    });
+    if (!validation.ok) {
+      setError(validation.error);
       return;
     }
-    if (isEmailIdentifier(cleanId)) {
-      setCloudLoading(true);
-      try {
-        const user = await signInWithEmailCloud(cleanId, admitterPassword);
-        setPendingVerifyEmail('');
-        onAuthenticated(user);
-      } catch (err) {
-        applyFirebaseError(err, cleanId.toLowerCase());
-      } finally {
-        setCloudLoading(false);
+
+    if (signupStep === 1) {
+      setSignupStep(2);
+      return;
+    }
+    if (signupStep === 2) {
+      setSignupMethod('email');
+      setSignupStep(3);
+      return;
+    }
+    if (signupStep === 3) {
+      setSignupStep(4);
+      return;
+    }
+    if (signupStep === 4) {
+      setSignupStep(5);
+    }
+  };
+
+  const handleSignupPrevStep = () => {
+    clearFeedback();
+    if (signupStep === 1) {
+      void resetSignupWizard(true);
+      setView('login');
+      return;
+    }
+    if (signupStep === 4 && signupMethod === 'google') {
+      setSignupStep(2);
+      return;
+    }
+    setSignupStep((s) => Math.max(1, s - 1) as SignupStepNumber);
+  };
+
+  const handleSignupGoogleConnect = async () => {
+    clearFeedback();
+    if (!appSettings.allowRegistrations) {
+      setError('एडमिटर द्वारा नए पंजीकरण अभी अस्थायी रूप से बंद किए गए हैं।');
+      return;
+    }
+    setGoogleLoading(true);
+    try {
+      const { user, isNewUser } = await signInWithGoogleForSignup(displayName.trim());
+      if (!isNewUser) {
+        // Existing account detected — log directly in without duplicate registration!
+        onAuthenticated(user, { fromAdminEntry: false });
+        return;
       }
+      setGoogleSignupUser(user);
+      setSignupMethod('google');
+      setEmail(user.mobile || '');
+      if (user.displayName && !displayName.trim()) {
+        setDisplayName(user.displayName);
+      }
+      setNotice('Google अकाउंट जुड़ गया! अब आप वैकल्पिक विवरण जोड़कर तुरंत आगे बढ़ सकते हैं।');
+      setSignupStep(4); // Skip Step 3 (Password) automatically for Google!
+    } catch (err) {
+      applyFirebaseError(err);
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleSignupFinalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
+    const validation = validateSignupStep(5, signupMethod, {
+      displayName,
+      email,
+      password,
+      confirmPassword,
+      phone,
+      termsAccepted,
+    });
+    if (!validation.ok) {
+      setError(validation.error);
+      return;
+    }
+
+    if (!appSettings.allowRegistrations && !googleSignupUser) {
+      setError('एडमिटर द्वारा नए पंजीकरण अभी अस्थायी रूप से बंद किए गए हैं।');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      if (signupMethod === 'google' && googleSignupUser) {
+        const updatedUser = await updateOnboardingProfileCloud({
+          displayName: displayName.trim(),
+          phone: phone.trim(),
+          city: city.trim() || 'छत्तीसगढ़',
+          isArtist,
+          reason: reason.trim(),
+          avatarFile,
+        });
+        setCompletedUser(updatedUser);
+        setSignupStep(6);
+        setNotice('बधाई हो! आपका हमर सुरता खाता सफलतापूर्वक तैयार हो गया है।');
+        return;
+      }
+
+      const cleanEmail = email.trim().toLowerCase();
+      const res = await registerWithEmailCloud({
+        displayName: displayName.trim(),
+        email: cleanEmail,
+        password,
+        phone: phone.trim(),
+        city: city.trim() || 'छत्तीसगढ़',
+        isArtist,
+        reason: reason.trim(),
+        avatarFile,
+      });
+      setPendingVerifyEmail(res.email);
+      setSignupStep(6);
+      setNotice(
+        `खाता बन गया! ${res.email} पर सत्यापन (Verification) लिंक भेजा गया है। ईमेल लिंक पर क्लिक करके नीचे दबाएं।`
+      );
+    } catch (err) {
+      applyFirebaseError(err, email.trim().toLowerCase());
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
+    const cleanEmail = email.trim().toLowerCase();
+    if (!isEmailIdentifier(cleanEmail)) {
+      setError('कृपया अपना पंजीकृत ईमेल पता दर्ज करें।');
       return;
     }
     setLoading(true);
     try {
-      const endpoint = admitterClaimed ? '/api/auth/admitter-login' : '/api/auth/admitter-claim';
-      const res = await apiFetch<{ token: string; user: UserPublic }>(endpoint, {
-        method: 'POST',
-        body: JSON.stringify({
-          mobile: cleanId,
-          password: admitterPassword,
-          displayName: admitterDisplayName.trim(),
-        }),
-      });
-      setAuthToken(res.token);
-      onAuthenticated(res.user);
+      await sendPasswordResetCloud(cleanEmail);
+      setNotice(
+        `${cleanEmail} पर पासवर्ड रीसेट लिंक भेज दिया गया है। ईमेल (या Spam फ़ोल्डर) देखकर नया पासवर्ड सेट करें।`
+      );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'एडमिटर लॉगिन असफल रहा।';
-      if (msg.includes('Claim')) {
-        setAdmitterClaimed(false);
-      }
-      setError(msg);
+      applyFirebaseError(err);
     } finally {
       setLoading(false);
     }
   };
 
-  const staticHost = isStaticHostMode();
+  const handleResendVerification = async () => {
+    clearFeedback();
+    setLoading(true);
+    try {
+      await resendVerificationEmailCloud();
+      setNotice('सत्यापन ईमेल दोबारा भेज दिया गया है। कृपया इनबॉक्स या Spam फ़ोल्डर जांचें।');
+    } catch (err) {
+      applyFirebaseError(err, pendingVerifyEmail);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    clearFeedback();
+    setLoading(true);
+    try {
+      const user = await checkEmailVerificationCloud();
+      setPendingVerifyEmail('');
+      onAuthenticated(user, { fromAdminEntry: view === 'admin' });
+    } catch (err) {
+      applyFirebaseError(err, pendingVerifyEmail);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const isBusy = loading || googleLoading;
   const bgPresentation = resolveBackgroundPresentation(appSettings, theme);
   const resolvedBgUrl = useResolvedMediaUrl(bgPresentation.backgroundImageUrl);
+
+  const isAdminView = view === 'admin';
+  const showPasswordToggleButton = (
+    <button
+      type="button"
+      onClick={() => setShowPassword((v) => !v)}
+      aria-label={showPassword ? 'पासवर्ड छुपाएं' : 'पासवर्ड दिखाएं'}
+      className="absolute right-2 top-1.5 w-9 h-9 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+    >
+      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+    </button>
+  );
 
   return (
     <div
@@ -522,14 +503,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         </>
       )}
 
-      {/* Top Brand Header */}
-      <header className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
-        <BrandLogo size="lg" />
+      {/* Minimal Top Bar */}
+      <header className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-end">
         <button
           type="button"
           onClick={onToggleTheme}
           aria-label="थीम बदलें"
-          className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/85 dark:bg-[#171A21]/85 backdrop-blur-md flex items-center gap-2 text-sm font-medium hover:bg-white dark:hover:bg-[#1E222B] transition-colors whitespace-nowrap shrink-0"
+          className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/85 dark:bg-[#171A21]/85 backdrop-blur-md flex items-center gap-2 text-xs sm:text-sm font-medium hover:bg-white dark:hover:bg-[#1E222B] transition-colors whitespace-nowrap shrink-0"
         >
           {theme === 'dark' ? (
             <Sun className="w-4 h-4 text-amber-400" />
@@ -540,759 +520,817 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         </button>
       </header>
 
-      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-        {/* Left Cultural Showcase */}
-        <section className="lg:col-span-6 space-y-6 order-2 lg:order-1">
-          <div className="space-y-3">
-            <p
-              className="text-xs font-bold tracking-wider uppercase"
-              style={{ color: appSettings.accentColor || '#D95D24' }}
-            >
-              छत्तीसगढ़ी संस्कृति · लाइव क्लाउड सोशल प्लेटफ़ॉर्म
-            </p>
-            <h1 className="text-3xl sm:text-4xl font-bold leading-tight text-slate-950 dark:text-white">
-              {appSettings.welcomeTitle}
-            </h1>
-            <p className="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed max-w-xl">
-              {appSettings.appTagline} — हर मोबाइल, कंप्यूटर और लिंक पर एक ही सुरक्षित क्लाउड खाते से फ़ोटो, वीडियो, लोकगीत और पारिवारिक यादें लाइव साझा करें।
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            <div className="rounded-2xl overflow-hidden border border-white/60 dark:border-slate-800 bg-white/85 dark:bg-[#171A21]/85 backdrop-blur-md">
-              <div className="h-28 overflow-hidden bg-slate-200 dark:bg-slate-800">
-                <ResolvedImg
-                  src="./src/assets/images/cg_chitrakote_falls_1797066204959.jpg"
-                  alt="बस्तर चित्रकोट जलप्रपात"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="p-3 space-y-1">
-                <p className="text-xs font-bold flex items-center gap-1.5">
-                  <Cloud className="w-3.5 h-3.5 text-[#146C53]" />
-                  लाइव क्लाउड गैलरी
-                </p>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  हर डिवाइस पर तुरंत सिंक होने वाली यादें
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-2xl overflow-hidden border border-white/60 dark:border-slate-800 bg-white/85 dark:bg-[#171A21]/85 backdrop-blur-md">
-              <div className="h-28 overflow-hidden bg-slate-200 dark:bg-slate-800">
-                <ResolvedImg
-                  src="./src/assets/images/cg_folk_music_1797066206089.jpg"
-                  alt="छत्तीसगढ़ी लोकसंगीत"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="p-3 space-y-1">
-                <p className="text-xs font-bold flex items-center gap-1.5">
-                  <Music className="w-3.5 h-3.5 text-[#D95D24]" />
-                  श्लोक व लोकगीत
-                </p>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  सुआ, ददरिया, राउत दोहा व वीडियो रील्स
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-2xl overflow-hidden border border-white/60 dark:border-slate-800 bg-white/85 dark:bg-[#171A21]/85 backdrop-blur-md">
-              <div className="h-28 overflow-hidden bg-slate-200 dark:bg-slate-800">
-                <ResolvedImg
-                  src="./src/assets/images/cg_dhokra_art_1797066204813.jpg"
-                  alt="बस्तर ढोकरा कला"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="p-3 space-y-1">
-                <p className="text-xs font-bold flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#D95D24]" />
-                  एडमिन सुरक्षा कवच
-                </p>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  रियल-टाइम एडमिशन स्वीकृति व सुरक्षित रोल
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {appSettings.announcementEnabled && appSettings.announcementText && (
-            <div className="rounded-2xl border border-amber-200/80 dark:border-amber-900/60 bg-white/85 dark:bg-[#171A21]/85 backdrop-blur-md p-4 flex items-start gap-3">
-              <Sparkles className="w-4 h-4 text-[#D95D24] mt-0.5 shrink-0" />
-              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                {appSettings.announcementText}
+      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pb-8 sm:pb-12 flex items-center justify-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+          {/* Desktop Brand Showcase */}
+          <section className="hidden lg:flex lg:col-span-6 flex-col space-y-7">
+            <div className="space-y-4">
+              <p className="text-sm font-semibold text-[#146C53] dark:text-emerald-400">
+                छत्तीसगढ़ी संस्कृति · एक ही सुरक्षित अकाउंट
               </p>
-            </div>
-          )}
-        </section>
-
-        {/* Right Modern Unified Auth Card */}
-        <section className="lg:col-span-6 w-full max-w-md mx-auto order-1 lg:order-2">
-          <div className="bg-white/95 dark:bg-[#171A21]/95 backdrop-blur-xl border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 sm:p-7 shadow-xl space-y-5">
-            {/* Heading */}
-            <div className="space-y-1 text-center sm:text-left">
-              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-950 dark:text-white">
-                हमर सुरता में स्वागत है
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                एक ही क्लाउड खाते से सभी मोबाइल, कंप्यूटर व GitHub लिंक पर लॉगिन करें।
+              <h1 className="text-4xl font-bold leading-tight text-slate-950 dark:text-white max-w-lg [text-wrap:balance]">
+                {appSettings.welcomeTitle}
+              </h1>
+              <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-md">
+                {appSettings.appTagline} — मोबाइल, कंप्यूटर और हर लिंक पर एक ही Firebase खाते से अपनी फ़ोटो, वीडियो, लोकगीत और यादें साझा करें।
               </p>
             </div>
 
-            {/* Primary Google Sign-In */}
-            <button
-              type="button"
-              onClick={handleGoogleCloudLogin}
-              disabled={cloudLoading || loading}
-              className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-white dark:bg-[#11141B] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/80 active:scale-[0.99] transition-all disabled:opacity-60 shadow-sm"
-            >
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-                />
-              </svg>
-              <span>
-                {cloudLoading && cloudTab === 'login' && !cloudEmail
-                  ? 'Google से जुड़ रहा है...'
-                  : 'Google से तुरंत लॉगिन करें'}
-              </span>
-            </button>
-
-            <div className="flex items-center gap-3 text-[11px] font-medium text-slate-400">
-              <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-              <span>या ईमेल / मोबाइल OTP</span>
-              <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-            </div>
-
-            {/* Unified Segmented Tabs */}
-            <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80">
-              {(
-                [
-                  { id: 'login', label: 'लॉगिन' },
-                  { id: 'signup', label: 'नया खाता' },
-                  { id: 'phone', label: 'OTP' },
-                  { id: 'reset', label: 'रीसेट' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    clearFeedback();
-                    setCloudTab(tab.id);
-                  }}
-                  className={`min-h-[40px] px-2 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
-                    cloudTab === tab.id
-                      ? 'bg-white dark:bg-[#1E222B] text-[#146C53] dark:text-emerald-400 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Feedback Messages */}
-            {notice && (
-              <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200 text-xs flex items-start gap-2">
-                <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
-                <span>{notice}</span>
-              </div>
-            )}
-
-            {error && (
-              <div className="p-3 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            {/* Email Login / Signup / Reset Form */}
-            {cloudTab !== 'phone' && (
-              <form onSubmit={handleCloudEmailSubmit} className="space-y-3">
-                {cloudTab === 'signup' && (
-                  <>
-                    {/* Optional Profile Photo Picker */}
-                    <div className="flex items-center gap-3 p-2.5 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#11141B]">
-                      <div className="w-12 h-12 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800 border border-slate-300/70 dark:border-slate-700 flex items-center justify-center shrink-0">
-                        {cloudAvatarPreview ? (
-                          <img
-                            src={cloudAvatarPreview}
-                            alt="प्रोफ़ाइल फ़ोटो प्रीव्यू"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <UserIcon className="w-5 h-5 text-slate-400" />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                          प्रोफ़ाइल फ़ोटो (वैकल्पिक)
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {cloudAvatarFile ? cloudAvatarFile.name : 'बाद में भी बदल सकते हैं'}
-                        </p>
-                      </div>
-                      <input
-                        ref={avatarInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleAvatarPicked}
-                        className="hidden"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => avatarInputRef.current?.click()}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#171A21] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
-                      >
-                        <Camera className="w-3.5 h-3.5 text-[#146C53]" />
-                        <span>चुनें</span>
-                      </button>
-                    </div>
-
-                    <div className="relative">
-                      <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                      <input
-                        type="text"
-                        value={cloudDisplayName}
-                        onChange={(e) => setCloudDisplayName(e.target.value)}
-                        placeholder="पूरा नाम"
-                        maxLength={FIELD_LIMITS.displayNameMax}
-                        required
-                        className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#146C53]"
-                      />
-                    </div>
-                  </>
-                )}
-
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                  <input
-                    type="email"
-                    value={cloudEmail}
-                    onChange={(e) => setCloudEmail(e.target.value)}
-                    placeholder="ईमेल पता (name@gmail.com)"
-                    autoComplete="email"
-                    required
-                    className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#146C53]"
+            <div className="grid grid-cols-3 gap-3.5 max-w-xl">
+              <div className="rounded-2xl overflow-hidden border border-white/70 dark:border-slate-800 bg-white/85 dark:bg-[#171A21]/85">
+                <div className="h-28 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <ResolvedImg
+                    src="./src/assets/images/cg_chitrakote_falls_1797066204959.jpg"
+                    alt="बस्तर चित्रकोट जलप्रपात"
+                    className="w-full h-full object-cover"
                   />
                 </div>
-
-                {cloudTab !== 'reset' && (
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                    <input
-                      type={showCloudPassword ? 'text' : 'password'}
-                      value={cloudPassword}
-                      onChange={(e) => setCloudPassword(e.target.value)}
-                      placeholder="पासवर्ड (कम से कम 6 अक्षर)"
-                      autoComplete={cloudTab === 'signup' ? 'new-password' : 'current-password'}
-                      required
-                      minLength={6}
-                      className="w-full min-h-[46px] pl-10 pr-11 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#146C53]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowCloudPassword((v) => !v)}
-                      aria-label={showCloudPassword ? 'पासवर्ड छुपाएं' : 'पासवर्ड दिखाएं'}
-                      className="absolute right-2 top-2 w-9 h-9 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800"
-                    >
-                      {showCloudPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                )}
-
-                {cloudTab === 'signup' && (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div className="relative">
-                        <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                        <input
-                          type="tel"
-                          value={cloudPhone}
-                          onChange={(e) => setCloudPhone(e.target.value)}
-                          placeholder="मोबाइल नंबर (निजी)"
-                          maxLength={15}
-                          className="w-full min-h-[46px] pl-10 pr-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#146C53]"
-                        />
-                      </div>
-                      <div className="relative">
-                        <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                        <input
-                          type="text"
-                          value={cloudCity}
-                          onChange={(e) => setCloudCity(e.target.value)}
-                          placeholder="शहर / जिला"
-                          maxLength={FIELD_LIMITS.cityMax}
-                          className="w-full min-h-[46px] pl-10 pr-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#146C53]"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="relative">
-                      <FileText className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                      <input
-                        type="text"
-                        value={cloudReason}
-                        onChange={(e) => setCloudReason(e.target.value)}
-                        maxLength={300}
-                        placeholder="जुड़ने का उद्देश्य (एडमिन स्वीकृति हेतु)"
-                        className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#146C53]"
-                      />
-                    </div>
-
-                    <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer min-h-[36px] px-1">
-                      <input
-                        type="checkbox"
-                        checked={cloudIsArtist}
-                        onChange={(e) => setCloudIsArtist(e.target.checked)}
-                        className="rounded accent-[#146C53] w-4 h-4"
-                      />
-                      <span>मैं छत्तीसगढ़ी कलाकार / लोक रचनाकार हूँ</span>
-                    </label>
-                  </>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={cloudLoading || loading}
-                  className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44] active:scale-[0.99] transition-all disabled:opacity-60 shadow-sm"
-                >
-                  <span>
-                    {cloudLoading
-                      ? 'कृपया प्रतीक्षा करें...'
-                      : cloudTab === 'signup'
-                        ? 'नया खाता बनाएं'
-                        : cloudTab === 'reset'
-                          ? 'रीसेट लिंक भेजें'
-                          : 'लॉगिन करें'}
-                  </span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
-            )}
-
-            {/* Mobile OTP Login Form */}
-            {cloudTab === 'phone' && (
-              <div className="space-y-3">
-                {!otpConfirmation ? (
-                  <form onSubmit={handleSendPhoneOtp} className="space-y-3">
-                    <div className="relative">
-                      <Smartphone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                      <input
-                        type="tel"
-                        value={otpPhone}
-                        onChange={(e) => setOtpPhone(e.target.value)}
-                        placeholder="+91 9876543210"
-                        required
-                        className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#11141B] text-sm focus:outline-none focus:ring-2 focus:ring-[#146C53]"
-                      />
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <input
-                        type="text"
-                        value={otpDisplayName}
-                        onChange={(e) => setOtpDisplayName(e.target.value)}
-                        placeholder="नाम (नए खाते हेतु)"
-                        maxLength={FIELD_LIMITS.displayNameMax}
-                        className="w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#11141B] text-sm"
-                      />
-                      <input
-                        type="text"
-                        value={otpCity}
-                        onChange={(e) => setOtpCity(e.target.value)}
-                        placeholder="शहर / जिला"
-                        maxLength={FIELD_LIMITS.cityMax}
-                        className="w-full min-h-[44px] px-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#11141B] text-sm"
-                      />
-                    </div>
-                    <div id={RECAPTCHA_CONTAINER_ID} className="flex justify-center overflow-x-auto" />
-                    <button
-                      type="submit"
-                      disabled={cloudLoading}
-                      className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44] disabled:opacity-60"
-                    >
-                      <span>{cloudLoading ? 'OTP भेजा जा रहा है...' : 'OTP भेजें'}</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </form>
-                ) : (
-                  <form onSubmit={handleVerifyPhoneOtp} className="space-y-3">
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={otpCode}
-                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="6 अंकों का OTP दर्ज करें"
-                        required
-                        className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#11141B] text-sm tracking-widest font-semibold"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={cloudLoading}
-                      className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44] disabled:opacity-60"
-                    >
-                      <span>{cloudLoading ? 'सत्यापित हो रहा है...' : 'OTP सत्यापित करें व लॉगिन करें'}</span>
-                      <CheckCircle2 className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOtpConfirmation(null);
-                        setOtpCode('');
-                        clearFeedback();
-                      }}
-                      className="w-full min-h-[40px] text-xs font-semibold text-slate-600 dark:text-slate-400 hover:underline"
-                    >
-                      नंबर बदलें / दूसरा OTP मंगाएं
-                    </button>
-                  </form>
-                )}
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed bg-slate-50 dark:bg-[#11141B] border border-slate-200/80 dark:border-slate-800 rounded-xl p-2.5">
-                  सूचना: वास्तविक SMS OTP के लिए Firebase Console में Phone Auth व Blaze प्लान चालू होना आवश्यक है। यदि OTP उपलब्ध न हो तो ऊपर से <strong>Google या ईमेल लॉगिन</strong> तुरंत काम करेगा।
+                <p className="p-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <Cloud className="w-3.5 h-3.5 text-[#146C53] shrink-0" />
+                  <span className="truncate">क्लाउड गैलरी</span>
                 </p>
               </div>
-            )}
-
-            {/* Email Verification Pending Card */}
-            {pendingVerifyEmail && (
-              <div className="p-3.5 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-xs text-blue-900 dark:text-blue-200 space-y-2.5">
-                <p className="leading-snug">
-                  <strong>{pendingVerifyEmail}</strong> पर सत्यापन लिंक भेजा गया है। लिंक पर क्लिक करने के बाद नीचे जांचें:
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={handleCheckVerification}
-                    disabled={cloudLoading}
-                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#146C53] text-white font-semibold flex items-center gap-1.5 disabled:opacity-60"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    सत्यापन जांचें
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleResendVerification}
-                    disabled={cloudLoading}
-                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white dark:bg-[#11141B] border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 font-semibold disabled:opacity-60"
-                  >
-                    लिंक पुनः भेजें
-                  </button>
+              <div className="rounded-2xl overflow-hidden border border-white/70 dark:border-slate-800 bg-white/85 dark:bg-[#171A21]/85">
+                <div className="h-28 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <ResolvedImg
+                    src="./src/assets/images/cg_folk_music_1797066206089.jpg"
+                    alt="छत्तीसगढ़ी लोकसंगीत"
+                    className="w-full h-full object-cover"
+                  />
                 </div>
-              </div>
-            )}
-
-            {/* Firebase Domain / Provider Helpers */}
-            {unauthorizedDomain && (
-              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
-                <p>
-                  Firebase Console → Authentication → Settings → Authorized domains में{' '}
-                  <strong className="font-bold">{unauthorizedDomain}</strong> जोड़ें।
+                <p className="p-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <Music className="w-3.5 h-3.5 text-[#D95D24] shrink-0" />
+                  <span className="truncate">श्लोक व गीत</span>
                 </p>
-                <a
-                  href={getFirebaseAuthorizedDomainsConsoleUrl()}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-block text-[#146C53] dark:text-emerald-400 font-semibold underline"
-                >
-                  Firebase Authorized Domains खोलें
-                </a>
               </div>
-            )}
-
-            {providerDisabled && (
-              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
-                <p>
-                  Firebase Console → Authentication → Sign-in method में <strong>Email/Password</strong> या <strong>Google</strong> चालू करें।
+              <div className="rounded-2xl overflow-hidden border border-white/70 dark:border-slate-800 bg-white/85 dark:bg-[#171A21]/85">
+                <div className="h-28 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <ResolvedImg
+                    src="./src/assets/images/cg_dhokra_art_1797066204813.jpg"
+                    alt="बस्तर ढोकरा कला"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <p className="p-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#D95D24] shrink-0" />
+                  <span className="truncate">सुरक्षित प्रवेश</span>
                 </p>
-                <a
-                  href={getFirebaseSignInProvidersConsoleUrl()}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-block text-[#146C53] dark:text-emerald-400 font-semibold underline"
-                >
-                  Firebase Sign-in Providers खोलें
-                </a>
               </div>
-            )}
+            </div>
+          </section>
 
-            {/* Subtle Collapsed Legacy Local Login Toggle */}
-            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowLegacyLocal((v) => !v);
-                  clearFeedback();
-                }}
-                className="w-full min-h-[38px] text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 flex items-center justify-center gap-1.5"
-              >
-                <span>पुराना लोकल अकाउंट है?</span>
-                {showLegacyLocal ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
-
-              {showLegacyLocal && (
-                <div className="mt-3 space-y-3 pt-3 border-t border-dashed border-slate-200 dark:border-slate-800">
-                  {staticHost && (
-                    <div className="p-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
-                      चेतावनी: लोकल अकाउंट केवल इसी ब्राउज़र में रहते हैं और दूसरे फ़ोन पर सिंक नहीं होते। सभी डिवाइस पर सिंक के लिए ऊपर <strong>Google / ईमेल क्लाउड लॉगिन</strong> उपयोग करें।
+          {/* SINGLE UNIFIED AUTH CARD */}
+          <section className="lg:col-span-6 w-full max-w-[430px] mx-auto">
+            <div className="bg-white/95 dark:bg-[#171A21]/95 backdrop-blur-xl border border-slate-200/90 dark:border-slate-800 rounded-3xl px-6 py-7 sm:px-8 sm:py-8 shadow-xl space-y-5">
+              {/* App Logo & View Title */}
+              <div className="flex flex-col items-center text-center space-y-2">
+                {isAdminView ? (
+                  <div className="flex flex-col items-center gap-2">
+                    <div className="w-12 h-12 rounded-2xl bg-[#D95D24]/12 dark:bg-[#D95D24]/20 text-[#D95D24] flex items-center justify-center">
+                      <ShieldCheck className="w-6 h-6" />
                     </div>
-                  )}
+                    <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                      एडमिटर लॉगिन
+                    </h2>
+                  </div>
+                ) : (
+                  <BrandLogo size="lg" />
+                )}
 
-                  <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLegacyMode('login');
-                        clearFeedback();
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                  {view === 'login'
+                    ? 'अपनी यादों और समुदाय से जुड़ें'
+                    : view === 'admin'
+                      ? 'केवल अधिकृत एडमिटर खातों के लिए सुरक्षित प्रवेश'
+                      : view === 'signup'
+                        ? signupStep === 6
+                          ? 'आपका स्वागत है!'
+                          : 'नया हमर सुरता अकाउंट बनाएं'
+                        : 'अपने खाते का पासवर्ड रीसेट करें'}
+                </p>
+              </div>
+
+              {/* Step-by-Step Progress Bar (visible on Signup Steps 1-5) */}
+              {view === 'signup' && signupStep <= 5 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    <span>
+                      चरण {currentStepIdx + 1} / {totalWizardSteps}
+                    </span>
+                    <span className="text-[#146C53] dark:text-emerald-400">
+                      {signupStep === 1 && 'आपका नाम'}
+                      {signupStep === 2 && 'Email या Google'}
+                      {signupStep === 3 && 'पासवर्ड बनाएं'}
+                      {signupStep === 4 && 'वैकल्पिक विवरण'}
+                      {signupStep === 5 && 'नियम एवं शर्तें'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#146C53] transition-all duration-300"
+                      style={{
+                        width: `${Math.round(((currentStepIdx + 1) / totalWizardSteps) * 100)}%`,
                       }}
-                      className={`flex-1 min-h-[36px] px-2 text-[11px] font-semibold rounded-lg ${
-                        legacyMode === 'login'
-                          ? 'bg-white dark:bg-[#1E222B] text-slate-900 dark:text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      यूजर ID
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLegacyMode('request');
-                        clearFeedback();
-                      }}
-                      className={`flex-1 min-h-[36px] px-2 text-[11px] font-semibold rounded-lg ${
-                        legacyMode === 'request'
-                          ? 'bg-white dark:bg-[#1E222B] text-slate-900 dark:text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      लोकल साइन-अप
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLegacyMode('admitter');
-                        clearFeedback();
-                      }}
-                      className={`flex-1 min-h-[36px] px-2 text-[11px] font-semibold rounded-lg flex items-center justify-center gap-1 ${
-                        legacyMode === 'admitter'
-                          ? 'bg-white dark:bg-[#1E222B] text-[#D95D24] shadow-sm'
-                          : 'text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      <ShieldCheck className="w-3 h-3" />
-                      एडमिटर
-                    </button>
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Feedback Banners */}
+              {notice && (
+                <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200 text-xs leading-relaxed flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+                  <span>{notice}</span>
+                </div>
+              )}
+
+              {error && (
+                <div className="p-3 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs leading-relaxed flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              {/* VIEW 1: PRIMARY LOGIN & DEDICATED ADMIN LOGIN */}
+              {(view === 'login' || view === 'admin') && (
+                <div className="space-y-5">
+                  <button
+                    type="button"
+                    onClick={() => handleGoogleSignIn(isAdminView)}
+                    disabled={isBusy}
+                    className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-white dark:bg-[#11141B] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/80 active:scale-[0.99] transition-all disabled:opacity-60"
+                  >
+                    <GoogleMark />
+                    <span>
+                      {googleLoading
+                        ? 'Google से जुड़ रहा है...'
+                        : isAdminView
+                          ? 'Google से एडमिटर लॉगिन'
+                          : 'Google से जारी रखें'}
+                    </span>
+                  </button>
+
+                  <div className="flex items-center gap-3 text-xs text-slate-400">
+                    <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                    <span>या</span>
+                    <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
                   </div>
 
-                  {legacyMode === 'login' && (
-                    <form onSubmit={handleLegacyUserLogin} className="space-y-2.5">
-                      <div className="relative">
-                        <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                        <input
-                          type="text"
-                          value={identifier}
-                          onChange={(e) => setIdentifier(e.target.value)}
-                          placeholder="यूजर आईडी या मोबाइल नंबर"
-                          required
-                          className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
-                        />
-                      </div>
-                      <div className="relative">
-                        <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                        <input
-                          type={showLoginPassword ? 'text' : 'password'}
-                          value={loginPassword}
-                          onChange={(e) => setLoginPassword(e.target.value)}
-                          placeholder="पासवर्ड"
-                          required
-                          className="w-full min-h-[42px] pl-9 pr-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowLoginPassword((v) => !v)}
-                          aria-label="पासवर्ड दिखाएं"
-                          className="absolute right-1.5 top-1 w-8 h-8 flex items-center justify-center text-slate-500"
-                        >
-                          {showLoginPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
-                      </div>
-                      <button
-                        type="submit"
-                        disabled={loading || cloudLoading}
-                        className="w-full min-h-[40px] rounded-xl bg-slate-800 dark:bg-slate-700 text-white text-xs font-semibold"
-                      >
-                        {loading ? 'लॉगिन हो रहा है...' : 'लोकल लॉगिन'}
-                      </button>
-                    </form>
-                  )}
-
-                  {legacyMode === 'request' && (
-                    <form onSubmit={handleLegacyRequestSignup} className="space-y-2.5">
+                  <form
+                    onSubmit={(e) => handleLoginSubmit(e, isAdminView)}
+                    className="space-y-3.5"
+                  >
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                       <input
-                        type="text"
-                        value={displayName}
-                        onChange={(e) => setDisplayName(e.target.value)}
-                        placeholder="पूरा नाम"
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder={isAdminView ? 'एडमिटर ईमेल पता' : 'ईमेल पता'}
+                        autoComplete="email"
                         required
-                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
+                        className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
                       />
+                    </div>
+
+                    <div className="space-y-2">
                       <div className="relative">
-                        <AtSign className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                         <input
-                          type="text"
-                          value={username}
-                          onChange={(e) => setUsername(e.target.value)}
-                          placeholder="यूजर आईडी (a-z, 0-9, _)"
-                          required
-                          className="w-full min-h-[40px] pl-8 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
-                        />
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="tel"
-                          value={mobile}
-                          onChange={(e) => setMobile(e.target.value)}
-                          placeholder="मोबाइल नंबर"
-                          required
-                          className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
-                        />
-                        <input
-                          type="text"
-                          value={city}
-                          onChange={(e) => setCity(e.target.value)}
-                          placeholder="शहर"
-                          className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
-                        />
-                      </div>
-                      <div className="relative">
-                        <input
-                          type={showSignupPassword ? 'text' : 'password'}
+                          type={showPassword ? 'text' : 'password'}
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
-                          placeholder="पासवर्ड (6+ अक्षर)"
+                          placeholder="पासवर्ड"
+                          autoComplete="current-password"
                           required
-                          className="w-full min-h-[40px] pl-3 pr-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
+                          minLength={6}
+                          className="w-full min-h-[46px] pl-10 pr-11 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
+                        />
+                        {showPasswordToggleButton}
+                      </div>
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => switchView('reset')}
+                          className="text-xs font-medium text-[#146C53] dark:text-emerald-400 hover:underline py-1"
+                        >
+                          पासवर्ड भूल गए?
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isBusy}
+                      className={`w-full min-h-[48px] px-4 py-2.5 rounded-2xl text-white font-semibold text-sm active:scale-[0.99] transition-all disabled:opacity-60 ${
+                        isAdminView
+                          ? 'bg-[#D95D24] hover:bg-[#c24f1c]'
+                          : 'bg-[#146C53] hover:bg-[#0f5a44]'
+                      }`}
+                    >
+                      {loading
+                        ? 'सत्यापन हो रहा है...'
+                        : isAdminView
+                          ? 'एडमिटर डैशबोर्ड खोलें'
+                          : 'लॉगिन करें'}
+                    </button>
+                  </form>
+
+                  {/* Footer Actions */}
+                  {isAdminView ? (
+                    <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 text-center">
+                      <button
+                        type="button"
+                        onClick={() => switchView('login')}
+                        className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-[#146C53] dark:hover:text-emerald-400"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>सामान्य लॉगिन पर वापस जाएं</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-3 text-center">
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                        नए सदस्य हैं?{' '}
+                        <button
+                          type="button"
+                          onClick={() => switchView('signup')}
+                          className="font-semibold text-[#146C53] dark:text-emerald-400 hover:underline"
+                        >
+                          नया अकाउंट बनाएं
+                        </button>
+                      </p>
+
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => switchView('admin')}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-[#D95D24] dark:hover:text-amber-400 transition-colors"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>एडमिटर लॉगिन</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* VIEW 2: STEP-BY-STEP REGISTRATION WIZARD */}
+              {view === 'signup' && (
+                <div className="space-y-4">
+                  {/* STEP 1: Full Name */}
+                  {signupStep === 1 && (
+                    <div className="space-y-4">
+                      <div className="space-y-1">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          आपका पूरा नाम क्या है?
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          यह नाम आपकी हमर सुरता प्रोफ़ाइल पर दिखाई देगा।
+                        </p>
+                      </div>
+                      <div className="relative">
+                        <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                        <input
+                          type="text"
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSignupNextStep();
+                            }
+                          }}
+                          placeholder="पूरा नाम (उदा. रमेश कुमार)"
+                          maxLength={FIELD_LIMITS.displayNameMax}
+                          autoFocus
+                          className="w-full min-h-[48px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSignupNextStep()}
+                        className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44] active:scale-[0.99] transition-all"
+                      >
+                        <span>आगे बढ़ें</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* STEP 2: Email or Google */}
+                  {signupStep === 2 && (
+                    <div className="space-y-4">
+                      <div className="space-y-1">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          खाता कैसे जोड़ना चाहते हैं?
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          Google चुनने पर अलग पासवर्ड बनाने की जरूरत नहीं होगी।
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleSignupGoogleConnect}
+                        disabled={isBusy}
+                        className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-white dark:bg-[#11141B] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/80 active:scale-[0.99] transition-all disabled:opacity-60"
+                      >
+                        <GoogleMark />
+                        <span>
+                          {googleLoading
+                            ? 'Google से जुड़ रहा है...'
+                            : 'Google से अकाउंट बनाएं'}
+                        </span>
+                      </button>
+
+                      <div className="flex items-center gap-3 text-xs text-slate-400">
+                        <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                        <span>या ईमेल से</span>
+                        <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                      </div>
+
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                        <input
+                          type="email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSignupNextStep('email');
+                            }
+                          }}
+                          placeholder="आपका ईमेल पता"
+                          autoComplete="email"
+                          className="w-full min-h-[48px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
+                        />
+                      </div>
+
+                      <div className="flex gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleSignupPrevStep}
+                          className="min-h-[46px] px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          पीछे
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSignupNextStep('email')}
+                          disabled={isBusy}
+                          className="flex-1 min-h-[46px] px-4 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44] disabled:opacity-60"
+                        >
+                          <span>ईमेल से आगे बढ़ें</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 3: Create Password (Email Registration Only) */}
+                  {signupStep === 3 && (
+                    <div className="space-y-4">
+                      <div className="space-y-1">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          सुरक्षित पासवर्ड बनाएं
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          आपका पासवर्ड केवल Firebase Authentication सुरक्षित रखता है।
+                        </p>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <div className="relative">
+                          <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="पासवर्ड (कम से कम 6 अक्षर)"
+                            autoComplete="new-password"
+                            minLength={6}
+                            className="w-full min-h-[46px] pl-10 pr-11 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
+                          />
+                          {showPasswordToggleButton}
+                        </div>
+
+                        {password.length > 0 && (
+                          <div className="space-y-1 px-1">
+                            <div className="grid grid-cols-4 gap-1">
+                              {[1, 2, 3, 4].map((seg) => (
+                                <span
+                                  key={seg}
+                                  className={`h-1 rounded-full transition-colors ${
+                                    passwordStrength.score >= seg
+                                      ? passwordStrength.tone === 'weak'
+                                        ? 'bg-red-500'
+                                        : passwordStrength.tone === 'fair'
+                                          ? 'bg-amber-500'
+                                          : 'bg-[#146C53]'
+                                      : 'bg-slate-200 dark:bg-slate-700'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                              {passwordStrength.label}
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="relative">
+                          <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            placeholder="पासवर्ड दोबारा दर्ज करें"
+                            autoComplete="new-password"
+                            className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleSignupPrevStep}
+                          className="min-h-[46px] px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          पीछे
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSignupNextStep()}
+                          className="flex-1 min-h-[46px] px-4 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44]"
+                        >
+                          <span>आगे बढ़ें</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 4: Optional Mobile & Profile Photo */}
+                  {signupStep === 4 && (
+                    <div className="space-y-3.5">
+                      <div className="space-y-1">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          प्रोफ़ाइल फ़ोटो व मोबाइल (वैकल्पिक)
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          इन्हें आप अभी जोड़ सकते हैं या छोड़कर आगे बढ़ सकते हैं।
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-3 p-2.5 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/80 dark:bg-[#11141B]">
+                        <div className="w-12 h-12 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                          {avatarPreview ? (
+                            <img
+                              src={avatarPreview}
+                              alt="प्रोफ़ाइल फ़ोटो प्रीव्यू"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : googleSignupUser?.avatarUrl ? (
+                            <img
+                              src={googleSignupUser.avatarUrl}
+                              alt="Google प्रोफ़ाइल फ़ोटो"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <UserIcon className="w-5 h-5 text-slate-400" />
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            प्रोफ़ाइल फ़ोटो
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {avatarFile ? avatarFile.name : 'बाद में भी बदल सकते हैं'}
+                          </p>
+                        </div>
+                        <input
+                          ref={avatarInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleAvatarPicked}
+                          className="hidden"
                         />
                         <button
                           type="button"
-                          onClick={() => setShowSignupPassword((v) => !v)}
-                          aria-label="पासवर्ड दिखाएं"
-                          className="absolute right-1.5 top-1 w-8 h-8 flex items-center justify-center text-slate-500"
+                          onClick={() => avatarInputRef.current?.click()}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#171A21] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
                         >
-                          {showSignupPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          <Camera className="w-3.5 h-3.5 text-[#146C53]" />
+                          <span>चुनें</span>
                         </button>
                       </div>
-                      <input
-                        type="text"
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="relative">
+                          <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                          <input
+                            type="tel"
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            placeholder="मोबाइल (वैकल्पिक)"
+                            maxLength={15}
+                            className="w-full min-h-[44px] pl-10 pr-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
+                          />
+                        </div>
+                        <div className="relative">
+                          <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                          <input
+                            type="text"
+                            value={city}
+                            onChange={(e) => setCity(e.target.value)}
+                            placeholder="शहर / जिला"
+                            maxLength={FIELD_LIMITS.cityMax}
+                            className="w-full min-h-[44px] pl-10 pr-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
+                          />
+                        </div>
+                      </div>
+
+                      <textarea
+                        rows={2}
                         value={reason}
                         onChange={(e) => setReason(e.target.value)}
-                        placeholder="जुड़ने का कारण"
-                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
+                        maxLength={300}
+                        placeholder="समुदाय से जुड़ने का छोटा परिचय"
+                        className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 leading-snug resize-none focus:outline-none focus:ring-2 focus:ring-[#146C53]"
                       />
-                      <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+
+                      <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer min-h-[32px] px-1">
                         <input
                           type="checkbox"
                           checked={isArtist}
                           onChange={(e) => setIsArtist(e.target.checked)}
-                          className="accent-[#146C53]"
+                          className="rounded accent-[#146C53] w-4 h-4"
                         />
-                        लोक कलाकार
+                        <span>मैं छत्तीसगढ़ी कलाकार / लोक रचनाकार हूँ</span>
                       </label>
-                      <button
-                        type="submit"
-                        disabled={loading}
-                        className="w-full min-h-[40px] rounded-xl bg-slate-800 dark:bg-slate-700 text-white text-xs font-semibold"
-                      >
-                        {loading ? 'भेजा जा रहा है...' : 'लोकल अनुरोध भेजें'}
-                      </button>
+
+                      <div className="flex gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleSignupPrevStep}
+                          className="min-h-[46px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          पीछे
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearFeedback();
+                            setSignupStep(5);
+                          }}
+                          className="min-h-[46px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          छोड़ें
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSignupNextStep()}
+                          className="flex-1 min-h-[46px] px-4 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-1.5 hover:bg-[#0f5a44]"
+                        >
+                          <span>आगे बढ़ें</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 5: Terms & Conditions */}
+                  {signupStep === 5 && (
+                    <form onSubmit={handleSignupFinalSubmit} className="space-y-4">
+                      <div className="space-y-1">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          नियम एवं शर्तें
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          अंतिम चरण — कृपया समुदाय के सुरक्षित नियम स्वीकार करें।
+                        </p>
+                      </div>
+
+                      <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-[#11141B] text-xs text-slate-700 dark:text-slate-300 space-y-1.5 leading-relaxed">
+                        <p>• सम्मानजनक और पारिवारिक/सांस्कृतिक सामग्री ही साझा करें।</p>
+                        <p>• किसी अन्य सदस्य की निजी फ़ोटो या जानकारी बिना अनुमति साझा न करें।</p>
+                        <p>• आपका अकाउंट Firebase Authentication से सुरक्षित रहता है।</p>
+                        <p>• सामान्य अकाउंट को एडमिटर अधिकार केवल अधिकृत स्वीकृति से ही मिल सकते हैं।</p>
+                      </div>
+
+                      <label className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-800 dark:text-slate-200 cursor-pointer px-1">
+                        <input
+                          type="checkbox"
+                          checked={termsAccepted}
+                          onChange={(e) => setTermsAccepted(e.target.checked)}
+                          className="mt-0.5 rounded accent-[#146C53] w-4 h-4 shrink-0"
+                        />
+                        <span>मैं हमर सुरता के नियम एवं शर्तों को स्वीकार करता/करती हूँ।</span>
+                      </label>
+
+                      <div className="flex gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleSignupPrevStep}
+                          disabled={isBusy}
+                          className="min-h-[46px] px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60"
+                        >
+                          पीछे
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isBusy}
+                          className="flex-1 min-h-[48px] px-4 rounded-2xl bg-[#146C53] text-white font-semibold text-sm hover:bg-[#0f5a44] active:scale-[0.99] transition-all disabled:opacity-60"
+                        >
+                          {loading ? 'अकाउंट तैयार हो रहा है...' : 'अकाउंट बनाएं'}
+                        </button>
+                      </div>
                     </form>
                   )}
 
-                  {legacyMode === 'admitter' && (
-                    <form onSubmit={handleLegacyAdmitterSubmit} className="space-y-2.5">
-                      <div className="flex items-center gap-2.5">
-                        {admitterAvatar && (
-                          <ResolvedImg
-                            src={admitterAvatar}
-                            alt={admitterNameHint}
-                            className="w-8 h-8 rounded-full object-cover border border-amber-300"
-                          />
-                        )}
-                        <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                          {admitterClaimed === false ? 'प्रथम एडमिटर सेटअप' : admitterNameHint}
-                        </p>
+                  {/* STEP 6: Account Created / Go straight to Home Page */}
+                  {signupStep === 6 && (
+                    <div className="text-center space-y-4 py-2">
+                      <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-[#146C53] dark:text-emerald-400 flex items-center justify-center mx-auto">
+                        <Sparkles className="w-7 h-7" />
                       </div>
-                      {admitterClaimed === false && (
-                        <input
-                          type="text"
-                          value={admitterDisplayName}
-                          onChange={(e) => setAdmitterDisplayName(e.target.value)}
-                          placeholder="एडमिटर का नाम"
-                          className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
-                        />
+                      {completedUser ? (
+                        <>
+                          <div className="space-y-1">
+                            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                              स्वागत है, {completedUser.displayName}!
+                            </h3>
+                            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                              आपका एकीकृत Firebase अकाउंट तैयार है। अब आप सभी डिवाइस पर इसी खाते से जुड़ सकते हैं।
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onAuthenticated(completedUser, { fromAdminEntry: false })}
+                            className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#146C53] text-white font-semibold text-sm hover:bg-[#0f5a44]"
+                          >
+                            Home Page पर जाएं
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <div className="space-y-1">
+                            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                              ईमेल सत्यापित करें
+                            </h3>
+                            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                              हमने <strong>{pendingVerifyEmail}</strong> पर सत्यापन लिंक भेजा है। लिंक पर क्लिक करके नीचे दबाएं और सीधे Home पर जाएं।
+                            </p>
+                          </div>
+                          <div className="flex flex-col gap-2">
+                            <button
+                              type="button"
+                              onClick={handleCheckVerification}
+                              disabled={isBusy}
+                              className="w-full min-h-[48px] px-4 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44] disabled:opacity-60"
+                            >
+                              <RefreshCw className="w-4 h-4" />
+                              <span>सत्यापन जांचें और Home पर जाएं</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleResendVerification}
+                              disabled={isBusy}
+                              className="w-full min-h-[42px] px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-60"
+                            >
+                              लिंक पुनः भेजें
+                            </button>
+                          </div>
+                        </>
                       )}
-                      <input
-                        type="text"
-                        value={admitterMobile}
-                        onChange={(e) => setAdmitterMobile(e.target.value)}
-                        placeholder="एडमिटर ईमेल या मोबाइल नंबर"
-                        required
-                        className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
-                      />
-                      <div className="relative">
-                        <input
-                          type={showAdmitterPassword ? 'text' : 'password'}
-                          value={admitterPassword}
-                          onChange={(e) => setAdmitterPassword(e.target.value)}
-                          placeholder="एडमिटर पासवर्ड"
-                          required
-                          className="w-full min-h-[40px] pl-3 pr-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowAdmitterPassword((v) => !v)}
-                          aria-label="पासवर्ड दिखाएं"
-                          className="absolute right-1.5 top-1 w-8 h-8 flex items-center justify-center text-slate-500"
-                        >
-                          {showAdmitterPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
-                      </div>
+                    </div>
+                  )}
+
+                  {/* Footer Return Link */}
+                  {signupStep <= 5 && (
+                    <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 text-center">
                       <button
-                        type="submit"
-                        disabled={loading || cloudLoading}
-                        className="w-full min-h-[40px] rounded-xl bg-[#D95D24] text-white text-xs font-semibold"
+                        type="button"
+                        onClick={() => switchView('login')}
+                        className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-[#146C53] dark:hover:text-emerald-400"
                       >
-                        {loading || cloudLoading ? 'जांचा जा रहा है...' : 'एडमिटर प्रवेश'}
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>पहले से खाता है? लॉगिन करें</span>
                       </button>
-                    </form>
+                    </div>
                   )}
                 </div>
               )}
+
+              {/* VIEW 3: FORGOT PASSWORD */}
+              {view === 'reset' && (
+                <form onSubmit={handleResetSubmit} className="space-y-4">
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="पंजीकृत ईमेल पता"
+                      autoComplete="email"
+                      required
+                      className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isBusy}
+                    className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#146C53] text-white font-semibold text-sm hover:bg-[#0f5a44] active:scale-[0.99] transition-all disabled:opacity-60"
+                  >
+                    {loading ? 'भेजा जा रहा है...' : 'पासवर्ड रीसेट लिंक भेजें'}
+                  </button>
+
+                  <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 text-center">
+                    <button
+                      type="button"
+                      onClick={() => switchView(resetReturnView)}
+                      className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-[#146C53] dark:hover:text-emerald-400"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>
+                        {resetReturnView === 'admin'
+                          ? 'एडमिटर लॉगिन पर वापस जाएं'
+                          : 'लॉगिन पर वापस जाएं'}
+                      </span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Email Verification Helper (shown on Login/Admin view if unverified email tries to log in) */}
+              {pendingVerifyEmail && view !== 'signup' && (
+                <div className="p-3.5 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-xs text-blue-900 dark:text-blue-200 space-y-2.5">
+                  <p className="leading-snug">
+                    <strong>{pendingVerifyEmail}</strong> पर भेजे गए लिंक से ईमेल सत्यापित करें, फिर नीचे दबाएं:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCheckVerification}
+                      disabled={isBusy}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#146C53] text-white font-semibold flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      सत्यापन जांचें
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResendVerification}
+                      disabled={isBusy}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white dark:bg-[#11141B] border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 font-semibold disabled:opacity-60"
+                    >
+                      लिंक पुनः भेजें
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Actionable Firebase Console Helpers (shown only on error) */}
+              {unauthorizedDomain && (
+                <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                  <p>
+                    Firebase Console → Authorized domains में <strong>{unauthorizedDomain}</strong> जोड़ें।
+                  </p>
+                  <a
+                    href={getFirebaseAuthorizedDomainsConsoleUrl()}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-block text-[#146C53] dark:text-emerald-400 font-semibold underline"
+                  >
+                    Authorized Domains खोलें
+                  </a>
+                </div>
+              )}
+
+              {providerDisabled && (
+                <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                  <p>
+                    Firebase Console → Sign-in method में <strong>Google</strong> और <strong>Email/Password</strong> चालू करें।
+                  </p>
+                  <a
+                    href={getFirebaseSignInProvidersConsoleUrl()}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-block text-[#146C53] dark:text-emerald-400 font-semibold underline"
+                  >
+                    Sign-in Providers खोलें
+                  </a>
+                </div>
+              )}
             </div>
-          </div>
-        </section>
+          </section>
+        </div>
       </main>
     </div>
   );

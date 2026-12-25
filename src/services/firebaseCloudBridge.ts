@@ -1,7 +1,9 @@
 import {
+  GoogleAuthProvider,
   RecaptchaVerifier,
   createUserWithEmailAndPassword,
   getRedirectResult,
+  linkWithCredential,
   onAuthStateChanged,
   reload,
   sendEmailVerification,
@@ -13,6 +15,7 @@ import {
   signOut,
   updatePassword,
   updateProfile,
+  type AuthCredential,
   type ConfirmationResult,
   type User,
 } from 'firebase/auth';
@@ -113,6 +116,15 @@ interface PendingSignupMeta {
 let activeRecaptchaVerifier: RecaptchaVerifier | null = null;
 let storageUnavailableCache = false;
 let pendingAvatarBlob: { blob: Blob; filename: string } | null = null;
+let pendingLinkCredential: { email: string; credential: AuthCredential } | null = null;
+
+export function getPendingLinkEmail(): string {
+  return pendingLinkCredential?.email || '';
+}
+
+export function clearPendingLinkCredential(): void {
+  pendingLinkCredential = null;
+}
 
 function isCloudUserVerified(user: User | null | undefined): boolean {
   return Boolean(user && (user.emailVerified || user.phoneNumber));
@@ -582,6 +594,13 @@ async function seedCuratedCloudContentIfEmpty(adminUser: UserPublic) {
 }
 
 export async function ensureCloudUserRecord(firebaseUser: User): Promise<UserPublic> {
+  const { user } = await ensureCloudUserRecordWithStatus(firebaseUser);
+  return user;
+}
+
+export async function ensureCloudUserRecordWithStatus(
+  firebaseUser: User
+): Promise<{ user: UserPublic; isNewUser: boolean }> {
   const uid = firebaseUser.uid;
   const isAdmin = await checkIsAdminUser(firebaseUser);
   const role: 'admitter' | 'member' = isAdmin ? 'admitter' : 'member';
@@ -653,7 +672,7 @@ export async function ensureCloudUserRecord(firebaseUser: User): Promise<UserPub
     if (isAdmin) {
       await seedCuratedCloudContentIfEmpty(mapped);
     }
-    return mapped;
+    return { user: mapped, isNewUser: false };
   }
 
   const settings = await fetchAppSettings();
@@ -793,22 +812,191 @@ export async function ensureCloudUserRecord(firebaseUser: User): Promise<UserPub
     await seedCuratedCloudContentIfEmpty(createdUser);
   }
 
-  return createdUser;
+  return { user: createdUser, isNewUser: true };
+}
+
+export async function signInWithGoogleForSignup(
+  preferredDisplayName?: string
+): Promise<{ user: UserPublic; isNewUser: boolean }> {
+  assertBrowserOnline();
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    if (!isCloudUserVerified(cred.user)) {
+      await signOut(auth);
+      throw new Error('कृपया सत्यापित (Verified) Google ईमेल खाते से रजिस्टर करें।');
+    }
+    const cleanName = (preferredDisplayName || '').trim().slice(0, 80);
+    if (cleanName) {
+      savePendingSignupMeta(cred.user.uid, {
+        displayName: cleanName,
+        city: 'छत्तीसगढ़',
+        phone: cred.user.phoneNumber || '',
+        isArtist: false,
+        reason: 'Google क्लाउड अकाउंट द्वारा नया सदस्य एडमिशन अनुरोध।',
+      });
+    }
+    pendingLinkCredential = null;
+    setRedirectPending(false);
+    setFirebaseCloudMode(true);
+    return ensureCloudUserRecordWithStatus(cred.user);
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/account-exists-with-different-credential') {
+      const pendingCred = GoogleAuthProvider.credentialFromError(
+        err as Parameters<typeof GoogleAuthProvider.credentialFromError>[0]
+      );
+      const conflictEmail = String(
+        (err as { customData?: { email?: string } })?.customData?.email || ''
+      )
+        .trim()
+        .toLowerCase();
+      if (pendingCred && conflictEmail) {
+        pendingLinkCredential = { email: conflictEmail, credential: pendingCred };
+      }
+      throw err;
+    }
+    throw err;
+  }
+}
+
+export async function updateOnboardingProfileCloud(input: {
+  displayName?: string;
+  phone?: string;
+  city?: string;
+  isArtist?: boolean;
+  reason?: string;
+  avatarFile?: File | null;
+}): Promise<UserPublic> {
+  await auth.authStateReady();
+  const current = auth.currentUser;
+  if (!current || !isCloudUserVerified(current)) {
+    throw new Error('सत्र समाप्त हो गया है। कृपया पुनः लॉगिन करें।');
+  }
+  const uid = current.uid;
+  const userRef = doc(db, 'users_public', uid);
+  const userSnap = await getDoc(userRef);
+  if (!userSnap.exists()) {
+    return ensureCloudUserRecord(current);
+  }
+
+  const existing = userSnap.data();
+  const isAdmin = await checkIsAdminUser(current);
+  const nextName = (input.displayName || String(existing.displayName || 'हमर सुरता सदस्य'))
+    .trim()
+    .slice(0, 80);
+  const nextCity = (input.city || String(existing.city || 'छत्तीसगढ़')).trim().slice(0, 80);
+  const nextIsArtist = typeof input.isArtist === 'boolean' ? input.isArtist : Boolean(existing.isArtist);
+  let nextAvatarUrl = String(existing.avatarUrl || '');
+
+  if (input.avatarFile) {
+    try {
+      const uploadedAvatar = await uploadToCloudWithFallback(
+        input.avatarFile,
+        input.avatarFile.name,
+        uid,
+        { purpose: 'avatar', isPrivate: false }
+      );
+      if (uploadedAvatar.url && uploadedAvatar.url.length <= 500) {
+        nextAvatarUrl = uploadedAvatar.url;
+      }
+    } catch {
+      // Non-fatal: keep existing avatar if optional upload fails
+    }
+  }
+
+  try {
+    if (nextName && nextName !== current.displayName) {
+      await updateProfile(current, { displayName: nextName });
+    }
+  } catch {
+    // Non-fatal Auth profile update
+  }
+
+  await updateDoc(userRef, {
+    displayName: nextName,
+    city: nextCity,
+    isArtist: nextIsArtist,
+    artistSpecialty: isAdmin
+      ? 'सांस्कृतिक संरक्षक एवं एडमिटर'
+      : nextIsArtist
+        ? 'लोक कलाकार'
+        : '',
+    avatarUrl: nextAvatarUrl.slice(0, 500),
+    updatedAt: serverTimestamp(),
+  });
+
+  const cleanPhone = (input.phone || '').trim().slice(0, 30);
+  if (cleanPhone) {
+    try {
+      const privRef = doc(db, 'users_private', uid);
+      const privSnap = await getDoc(privRef);
+      if (privSnap.exists()) {
+        await updateDoc(privRef, {
+          email: (current.email || String(privSnap.data()?.email || '')).slice(0, 150),
+          phone: cleanPhone,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Non-fatal private phone save
+    }
+  }
+
+  if (!isAdmin && !Boolean(existing.isApproved)) {
+    try {
+      const reqRef = doc(db, 'admission_requests', uid);
+      const reqSnap = await getDoc(reqRef);
+      if (reqSnap.exists()) {
+        await updateDoc(reqRef, {
+          displayName: nextName,
+          city: nextCity,
+          reason: (
+            input.reason ||
+            String(reqSnap.data()?.reason || 'Google क्लाउड अकाउंट द्वारा नया सदस्य एडमिशन अनुरोध।')
+          )
+            .trim()
+            .slice(0, 300),
+          status: 'pending',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Non-fatal admission metadata update
+    }
+  }
+
+  return ensureCloudUserRecord(current);
 }
 
 export async function signInWithGoogleCloud(): Promise<UserPublic> {
+  assertBrowserOnline();
   try {
     const cred = await signInWithPopup(auth, googleProvider);
     if (!isCloudUserVerified(cred.user)) {
       await signOut(auth);
       throw new Error('कृपया सत्यापित (Verified) Google ईमेल खाते से लॉगिन करें।');
     }
+    pendingLinkCredential = null;
     setRedirectPending(false);
     setFirebaseCloudMode(true);
     return ensureCloudUserRecord(cred.user);
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
     const msg = err instanceof Error ? err.message : '';
+    if (code === 'auth/account-exists-with-different-credential') {
+      const pendingCred = GoogleAuthProvider.credentialFromError(
+        err as Parameters<typeof GoogleAuthProvider.credentialFromError>[0]
+      );
+      const conflictEmail = String(
+        (err as { customData?: { email?: string } })?.customData?.email || ''
+      )
+        .trim()
+        .toLowerCase();
+      if (pendingCred && conflictEmail) {
+        pendingLinkCredential = { email: conflictEmail, credential: pendingCred };
+      }
+      throw err;
+    }
     if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
       setRedirectPending(false);
       setFirebaseCloudMode(false);
@@ -837,6 +1025,7 @@ export async function signInWithEmailCloud(
   email: string,
   password: string
 ): Promise<UserPublic> {
+  assertBrowserOnline();
   const cleanEmail = email.trim().toLowerCase();
   const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
   if (!cred.user.emailVerified) {
@@ -852,6 +1041,19 @@ export async function signInWithEmailCloud(
       new Error('कृपया पहले अपने ईमेल इनबॉक्स में भेजे गए लिंक से खाता सत्यापित (Verify) करें।'),
       { code: 'EMAIL_NOT_VERIFIED' }
     );
+  }
+  // Safe automatic account linking: attach pending Google credential to the SAME existing UID
+  if (
+    pendingLinkCredential &&
+    pendingLinkCredential.email === cleanEmail
+  ) {
+    const toLink = pendingLinkCredential.credential;
+    pendingLinkCredential = null;
+    try {
+      await linkWithCredential(cred.user, toLink);
+    } catch {
+      // Non-fatal if already linked or provider rejected; existing account login continues cleanly
+    }
   }
   setRedirectPending(false);
   setFirebaseCloudMode(true);

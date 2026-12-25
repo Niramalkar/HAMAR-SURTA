@@ -4,6 +4,7 @@ export interface FormattedAuthError {
   isUnauthorizedDomain: boolean;
   isProviderDisabled: boolean;
   needsVerification: boolean;
+  needsAccountLink?: boolean;
 }
 
 export function normalizeIdentifier(raw: string): string {
@@ -120,7 +121,26 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
       return {
         code,
         message:
-          'यह ईमेल पहले से पंजीकृत है। कृपया लॉगिन करें या "पासवर्ड रीसेट करें" विकल्प का उपयोग करें।',
+          'यह ईमेल पहले से पंजीकृत है। नया डुप्लीकेट अकाउंट बनाने के बजाय ऊपर Google से लॉगिन करें, ईमेल-पासवर्ड डालकर लॉगिन करें या "पासवर्ड भूल गए?" से पासवर्ड रीसेट करें।',
+        isUnauthorizedDomain: false,
+        isProviderDisabled: false,
+        needsVerification: false,
+      };
+    case 'auth/account-exists-with-different-credential':
+      return {
+        code,
+        message:
+          'इस ईमेल से पहले से एक अकाउंट मौजूद है। सुरक्षित रूप से दोनों को जोड़ने (Link) के लिए कृपया एक बार अपना ईमेल और पासवर्ड डालकर लॉगिन करें — आपका Google लॉगिन अपने-आप उसी पुराने अकाउंट से जुड़ जाएगा।',
+        isUnauthorizedDomain: false,
+        isProviderDisabled: false,
+        needsVerification: false,
+        needsAccountLink: true,
+      };
+    case 'auth/credential-already-in-use':
+      return {
+        code,
+        message:
+          'यह लॉगिन विकल्प पहले से दूसरे अकाउंट से जुड़ा हुआ है। कृपया अपने पुराने ईमेल या Google अकाउंट से लॉगिन करें।',
         isUnauthorizedDomain: false,
         isProviderDisabled: false,
         needsVerification: false,
@@ -194,3 +214,98 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
       };
   }
 }
+
+export type SignupMethod = 'email' | 'google';
+export type SignupStepNumber = 1 | 2 | 3 | 4 | 5 | 6;
+
+export interface PasswordStrengthInfo {
+  score: 0 | 1 | 2 | 3 | 4;
+  label: string;
+  tone: 'weak' | 'fair' | 'good' | 'strong';
+}
+
+export function getPasswordStrength(password: string): PasswordStrengthInfo {
+  const pw = String(password || '');
+  if (pw.length === 0) {
+    return { score: 0, label: '', tone: 'weak' };
+  }
+  let score = 0;
+  if (pw.length >= 6) score += 1;
+  if (pw.length >= 8) score += 1;
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score += 1;
+  if (/[0-9]/.test(pw) || /[^A-Za-z0-9]/.test(pw)) score += 1;
+  const clamped = Math.min(4, Math.max(0, score)) as 0 | 1 | 2 | 3 | 4;
+  if (pw.length < 6 || clamped <= 1) {
+    return { score: clamped, label: 'कमज़ोर पासवर्ड (कम से कम 6 अक्षर)', tone: 'weak' };
+  }
+  if (clamped === 2) {
+    return { score: 2, label: 'ठीक-ठाक पासवर्ड', tone: 'fair' };
+  }
+  if (clamped === 3) {
+    return { score: 3, label: 'अच्छा पासवर्ड', tone: 'good' };
+  }
+  return { score: 4, label: 'मजबूत पासवर्ड', tone: 'strong' };
+}
+
+export function getVisibleSignupSteps(method: SignupMethod | null): SignupStepNumber[] {
+  if (method === 'google') return [1, 2, 4, 5];
+  return [1, 2, 3, 4, 5];
+}
+
+export function validateSignupStep(
+  step: SignupStepNumber,
+  method: SignupMethod | null,
+  values: {
+    displayName: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+    phone: string;
+    termsAccepted: boolean;
+  }
+): { ok: boolean; error: string } {
+  if (step === 1) {
+    const cleanName = values.displayName.trim();
+    if (cleanName.length < 2) {
+      return { ok: false, error: 'कृपया अपना पूरा नाम दर्ज करें (कम से कम 2 अक्षर)।' };
+    }
+    return { ok: true, error: '' };
+  }
+
+  if (step === 2) {
+    if (method === 'google') return { ok: true, error: '' };
+    if (!isEmailIdentifier(values.email)) {
+      return { ok: false, error: 'कृपया सही ईमेल पता दर्ज करें (उदा. name@gmail.com)।' };
+    }
+    return { ok: true, error: '' };
+  }
+
+  if (step === 3) {
+    if (method === 'google') return { ok: true, error: '' };
+    if (values.password.length < 6) {
+      return { ok: false, error: 'पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।' };
+    }
+    if (values.confirmPassword && values.password !== values.confirmPassword) {
+      return { ok: false, error: 'दोनों पासवर्ड एक जैसे नहीं हैं। कृपया दोबारा जांचें।' };
+    }
+    return { ok: true, error: '' };
+  }
+
+  if (step === 4) {
+    const cleanPhone = values.phone.trim().replace(/[\s-]/g, '');
+    if (cleanPhone && !/^(?:\+?91|0)?[6-9]\d{9}$/.test(cleanPhone)) {
+      return { ok: false, error: 'कृपया सही 10 अंकों का मोबाइल नंबर दर्ज करें (या खाली छोड़ दें)।' };
+    }
+    return { ok: true, error: '' };
+  }
+
+  if (step === 5) {
+    if (!values.termsAccepted) {
+      return { ok: false, error: 'आगे बढ़ने के लिए कृपया नियम एवं शर्तें स्वीकार करें।' };
+    }
+    return { ok: true, error: '' };
+  }
+
+  return { ok: true, error: '' };
+}
+
