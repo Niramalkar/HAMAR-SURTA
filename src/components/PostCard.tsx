@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   apiFetch,
   downloadProtectedFile,
@@ -9,10 +9,13 @@ import { FIELD_LIMITS, type PostComment, type PostItem, type UserPublic } from '
 import { inferSafeExtension } from '../utils/cloudMedia';
 import {
   type MediaPreferences,
+  type PlaybackSpeed,
   buildPostShareLink,
+  buildSafeDownloadFilename,
   getVideoPreloadForQuality,
   loadMediaPreferences,
   loadSavedPostIds,
+  nextPlaybackSpeed,
   toggleSavedPostId,
   updateMediaPreference,
 } from '../utils/mediaHub';
@@ -93,10 +96,37 @@ export const PostCard: React.FC<PostCardProps> = ({
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState('');
+  const [downloadFailed, setDownloadFailed] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
   const [showShareSheet, setShowShareSheet] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
 
   const isSaved = controlledSaved ?? localSaved;
   const prefs = controlledPrefs ?? localPrefs;
+
+  useEffect(() => {
+    if (post.mediaType !== 'video') return;
+    const node = videoRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting && !node.paused) {
+            node.pause();
+          }
+        }
+      },
+      { threshold: 0.15 }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [post.mediaType]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = playbackSpeed;
+    }
+  }, [playbackSpeed]);
 
   useEffect(() => {
     setLiked(Boolean(post.likedByMe));
@@ -233,15 +263,22 @@ export const PostCard: React.FC<PostCardProps> = ({
 
   const handleDownload = async () => {
     if (!post.mediaUrl) return;
+    setDownloadFailed(false);
     try {
       const fallbackExt =
         post.mediaType === 'video' ? '.mp4' : post.mediaType === 'audio' ? '.mp3' : '.jpg';
       const rawExt = inferSafeExtension(post.mediaUrl);
       const safeExt = rawExt && rawExt !== '.bin' ? rawExt : fallbackExt;
-      await downloadProtectedFile(post.mediaUrl, `hamar-surta-${post.id}${safeExt}`);
-      showToast('डाउनलोड शुरू हो गया!');
+      const filename = buildSafeDownloadFilename(post.id, safeExt);
+      const mode = await downloadProtectedFile(post.mediaUrl, filename);
+      showToast(
+        mode === 'blob'
+          ? 'डाउनलोड सफलतापूर्वक शुरू हो गया!'
+          : 'डाउनलोड के लिए फ़ाइल खोली गई!'
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'डाउनलोड त्रुटि।');
+      setDownloadFailed(true);
+      showToast(err instanceof Error ? err.message : 'डाउनलोड त्रुटि। पुनः प्रयास करें।');
     }
   };
 
@@ -369,23 +406,44 @@ export const PostCard: React.FC<PostCardProps> = ({
       {post.mediaType === 'video' && post.mediaUrl && (
         <div className="relative bg-black max-h-[520px] flex items-center justify-center group">
           <ResolvedVideo
+            ref={videoRef}
             src={post.mediaUrl}
+            poster={post.coverUrl || undefined}
             controls
             playsInline
             preload={getVideoPreloadForQuality(prefs.videoQuality)}
+            onLoadedMetadata={(e) => {
+              e.currentTarget.playbackRate = playbackSpeed;
+            }}
             className="w-full max-h-[520px]"
           />
-          {onOpenReelViewer && (
+          <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
+            {onOpenReelViewer ? (
+              <button
+                type="button"
+                onClick={() => onOpenReelViewer(post)}
+                aria-label="Reels फुल स्क्रीन में देखें"
+                className="hs-btn pointer-events-auto px-3 py-1.5 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md text-white text-[11px] font-semibold flex items-center gap-1.5 border border-white/20 shadow-md"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                Reels में देखें
+              </button>
+            ) : (
+              <span />
+            )}
             <button
               type="button"
-              onClick={() => onOpenReelViewer(post)}
-              aria-label="Reels फुल स्क्रीन में देखें"
-              className="hs-btn absolute top-3 left-3 px-3 py-1.5 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md text-white text-[11px] font-semibold flex items-center gap-1.5 border border-white/20 shadow-md"
+              onClick={() => {
+                const next = nextPlaybackSpeed(playbackSpeed);
+                setPlaybackSpeed(next);
+                showToast(`वीडियो स्पीड: ${next}x`);
+              }}
+              aria-label={`वीडियो स्पीड बदलें (${playbackSpeed}x)`}
+              className="hs-btn pointer-events-auto min-h-[30px] px-2.5 py-1 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md text-white text-[11px] font-bold tabular-nums border border-white/20 shadow-md"
             >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              Reels में देखें
+              {playbackSpeed}x
             </button>
-          )}
+          </div>
         </div>
       )}
 
@@ -440,7 +498,18 @@ export const PostCard: React.FC<PostCardProps> = ({
         )}
 
         {feedbackMsg && (
-          <p className="text-xs font-semibold text-[#146C53] dark:text-emerald-400">{feedbackMsg}</p>
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#146C53] dark:text-emerald-400">
+            <span>{feedbackMsg}</span>
+            {downloadFailed && (
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="px-2.5 py-1 rounded-lg bg-[#D95D24] text-white text-[11px] font-bold shrink-0"
+              >
+                फिर प्रयास करें
+              </button>
+            )}
+          </div>
         )}
 
         <div className="flex items-center justify-between gap-1 pt-2 border-t border-slate-100 dark:border-slate-800/80">

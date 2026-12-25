@@ -158,6 +158,57 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setTimeout(() => setNotice(''), 3500);
   };
 
+  const handleExportBackup = () => {
+    try {
+      const safeUsers = users.map((u) => ({
+        uid: u.uid,
+        displayName: u.displayName,
+        username: u.username,
+        mobile: u.mobile,
+        role: u.role,
+        city: u.city,
+        isApproved: u.isApproved,
+        isBlocked: u.isBlocked,
+        permissions: u.permissions,
+        createdAtMs: u.createdAtMs,
+      }));
+      const snapshot = {
+        app: 'HAMAR-SURTA',
+        exportedAt: new Date().toISOString(),
+        counts: {
+          users: safeUsers.length,
+          admissions: admissions.length,
+          posts: posts.length,
+          pendingPosts: pendingPosts.length,
+          pendingLinks: pendingLinks.length,
+          reports: reports.length,
+        },
+        appSettings: settingsDraft,
+        users: safeUsers,
+        admissionRequests: admissions,
+        posts,
+        pendingPosts,
+        pendingLinks,
+        reports,
+      };
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `hamar-surta-backup-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showNotice('सुरक्षित JSON डेटा बैकअप डाउनलोड हो गया!');
+    } catch {
+      setError('बैकअप फ़ाइल तैयार करने में समस्या आई।');
+    }
+  };
+
   const loadAdminData = async () => {
     setLoading(true);
     setError('');
@@ -780,6 +831,15 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 className="min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold whitespace-nowrap"
               >
                 सदस्य ब्लॉक / अनुमति प्रबंधित करें
+              </button>
+              <button
+                type="button"
+                onClick={handleExportBackup}
+                data-testid="admin-backup-export-btn"
+                className="min-h-[40px] px-4 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/75 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                डेटा बैकअप डाउनलोड (JSON)
               </button>
               <button
                 type="button"

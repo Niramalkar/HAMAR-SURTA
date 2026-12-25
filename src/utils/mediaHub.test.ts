@@ -2,16 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildPostShareLink,
+  buildSafeDownloadFilename,
   canDeletePost,
   canEditPost,
   clampIndex,
   clampZoomScale,
+  computeNextVisibleCount,
   computePinchDistance,
   formatPlaybackTime,
   getVideoPreloadForQuality,
   getVideoQualityLabel,
   isDoubleTapEvent,
   nextCircularIndex,
+  nextPlaybackSpeed,
   prevCircularIndex,
   resolveSwipeDirection,
 } from './mediaHub.ts';
@@ -77,3 +80,15 @@ test('playback formatting, quality labels, preload modes, and share links work c
     'https://niramalkar.github.io/HAMAR-SURTA/#post-nss_2026_01'
   );
 });
+
+test('playback speed cycling, safe download filenames, and infinite scroll count behave safely', () => {
+  assert.equal(nextPlaybackSpeed(1), 1.25);
+  assert.equal(nextPlaybackSpeed(2), 0.75);
+  assert.equal(nextPlaybackSpeed(1.25), 1.5);
+  assert.equal(buildSafeDownloadFilename('post/123?bad=1', 'MP4'), 'hamar-surta-post123bad1.mp4');
+  assert.equal(buildSafeDownloadFilename('vid_9', '.invalid!ext'), 'hamar-surta-vid_9.mp4');
+  assert.equal(computeNextVisibleCount(8, 20, 8), 16);
+  assert.equal(computeNextVisibleCount(16, 20, 8), 20);
+  assert.equal(computeNextVisibleCount(0, 0, 8), 0);
+});
+

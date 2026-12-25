@@ -1,0 +1,1 @@
+var e={displayNameMax:80,usernameMin:2,usernameMax:40,bioMax:300,cityMax:80,artistSpecialtyMax:80,phoneMax:24,captionMax:2e3,commentMax:500,storyCaptionMax:250,privateTitleMax:120,privateCaptionMax:500,reportReasonMax:300,playlistTitleMax:80,playlistDescMax:300,linkTitleMax:120,linkDescMax:400,notifMessageMax:240,maxHashtags:12,maxPrivateViewers:30};export{e as t};

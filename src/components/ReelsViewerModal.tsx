@@ -7,12 +7,16 @@ import {
   Download,
   Heart,
   Home,
+  Maximize2,
   MessageCircle,
+  Minimize2,
   Pause,
   Play,
+  RefreshCw,
   Send,
   Share2,
   Trash2,
+  VideoOff,
   Volume2,
   VolumeX,
   X,
@@ -23,12 +27,15 @@ import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
 import { inferSafeExtension } from '../utils/cloudMedia';
 import {
   type MediaPreferences,
+  type PlaybackSpeed,
   type VideoQualitySetting,
   buildPostShareLink,
+  buildSafeDownloadFilename,
   formatPlaybackTime,
   getVideoPreloadForQuality,
   isDoubleTapEvent,
   nextCircularIndex,
+  nextPlaybackSpeed,
   prevCircularIndex,
   resolveSwipeDirection,
 } from '../utils/mediaHub';
@@ -80,8 +87,13 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [buffering, setBuffering] = useState(true);
+  const [videoError, setVideoError] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
+  const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [heartBurst, setHeartBurst] = useState(false);
   const [statusToast, setStatusToast] = useState('');
+  const [downloadRetryReady, setDownloadRetryReady] = useState(false);
   const [showPlayPulse, setShowPlayPulse] = useState<'play' | 'pause' | null>(null);
 
   const [likedMap, setLikedMap] = useState<Record<string, { liked: boolean; count: number }>>({});
@@ -94,13 +106,17 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
   const [commentText, setCommentText] = useState('');
   const [showShareSheet, setShowShareSheet] = useState(false);
 
+  const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const lastTapRef = useRef(0);
   const wheelLockRef = useRef(0);
 
   const currentVideo = videos[activeIndex];
+  const nextVideo = videos.length > 1 ? videos[nextCircularIndex(activeIndex, videos.length)] : null;
   const resolvedVideoUrl = useResolvedMediaUrl(currentVideo?.mediaUrl);
+  const resolvedNextUrl = useResolvedMediaUrl(nextVideo?.mediaUrl);
+  const resolvedPosterUrl = useResolvedMediaUrl(currentVideo?.coverUrl);
 
   const showToast = useCallback((msg: string) => {
     setStatusToast(msg);
@@ -161,15 +177,36 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
     setCurrentTime(0);
     setDuration(0);
     setBuffering(true);
+    setVideoError(false);
+    setDownloadRetryReady(false);
     setShowComments(false);
     setComments([]);
   }, [currentVideo?.id]);
 
   useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        videoRef.current?.pause();
+        setIsPaused(true);
+      }
+    };
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+    };
+  }, []);
+
+  useEffect(() => {
     const el = videoRef.current;
     if (!el || !resolvedVideoUrl) return;
     el.muted = isMuted;
-    if (isPaused || !prefs.autoPlayReels) {
+    el.playbackRate = playbackSpeed;
+    if (isPaused || !prefs.autoPlayReels || videoError) {
       el.pause();
     } else {
       el.play().catch(() => {
@@ -181,7 +218,19 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
         }
       });
     }
-  }, [resolvedVideoUrl, isPaused, isMuted, prefs.autoPlayReels]);
+  }, [resolvedVideoUrl, isPaused, isMuted, playbackSpeed, prefs.autoPlayReels, videoError, retryKey]);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && containerRef.current?.requestFullscreen) {
+        await containerRef.current.requestFullscreen();
+      } else if (document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      showToast('फुल स्क्रीन उपलब्ध नहीं है।');
+    }
+  };
 
   const goNext = useCallback(() => {
     if (videos.length <= 1) return;
@@ -372,18 +421,26 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
 
   const handleDownload = async () => {
     if (!currentVideo.mediaUrl) return;
+    setDownloadRetryReady(false);
     try {
       const rawExt = inferSafeExtension(currentVideo.mediaUrl);
       const safeExt = rawExt && rawExt !== '.bin' ? rawExt : '.mp4';
-      await downloadProtectedFile(currentVideo.mediaUrl, `hamar-surta-${currentVideo.id}${safeExt}`);
-      showToast('वीडियो डाउनलोड शुरू!');
+      const filename = buildSafeDownloadFilename(currentVideo.id, safeExt);
+      const mode = await downloadProtectedFile(currentVideo.mediaUrl, filename);
+      showToast(
+        mode === 'blob'
+          ? 'वीडियो सफलतापूर्वक डाउनलोड शुरू!'
+          : 'वीडियो डाउनलोड के लिए खोला गया!'
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'डाउनलोड त्रुटि।');
+      setDownloadRetryReady(true);
+      showToast(err instanceof Error ? err.message : 'डाउनलोड में समस्या आई। पुनः प्रयास करें।');
     }
   };
 
   return (
     <div
+      ref={containerRef}
       className="fixed inset-0 z-[70] bg-black text-white flex flex-col select-none"
       role="dialog"
       aria-modal="true"
@@ -424,7 +481,31 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 pointer-events-auto">
+        <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
+          <button
+            type="button"
+            onClick={() => {
+              const next = nextPlaybackSpeed(playbackSpeed);
+              setPlaybackSpeed(next);
+              showToast(`स्पीड: ${next}x`);
+            }}
+            aria-label={`प्लेबैक स्पीड बदलें (${playbackSpeed}x)`}
+            data-testid="reels-speed-btn"
+            className="hs-btn min-h-[40px] min-w-[44px] px-2.5 rounded-full bg-black/50 hover:bg-black/75 backdrop-blur-md flex items-center justify-center border border-white/20 text-[11px] font-bold tabular-nums"
+          >
+            {playbackSpeed}x
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            aria-label={isFullscreen ? 'फुल स्क्रीन बंद करें' : 'फुल स्क्रीन खोलें'}
+            data-testid="reels-fullscreen-btn"
+            className="hs-btn hidden sm:flex min-h-[40px] min-w-[40px] rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md items-center justify-center border border-white/15"
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -433,7 +514,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
               onUpdatePref('mutedByDefault', next);
             }}
             aria-label={isMuted ? 'आवाज़ चालू करें' : 'म्यूट करें'}
-            className="hs-btn min-h-[42px] min-w-[42px] rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md flex items-center justify-center border border-white/15"
+            className="hs-btn min-h-[40px] min-w-[40px] rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md flex items-center justify-center border border-white/15"
           >
             {isMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
           </button>
@@ -465,42 +546,105 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
         </div>
       </div>
 
-      {/* Main Full-Screen Video Stage */}
+      {/* Main Full-Screen / Desktop 9:16 Video Stage */}
       <div
         className="relative flex-1 flex items-center justify-center overflow-hidden bg-black touch-pan-x"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
         onClick={handleVideoSurfaceClick}
       >
-        {(!resolvedVideoUrl || buffering) && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/40 pointer-events-none gap-3">
-            <div className="w-12 h-12 rounded-full border-4 border-white/20 border-t-[#D95D24] animate-spin" />
-            <span className="text-xs text-white/80 font-medium">वीडियो लोड हो रहा है...</span>
-          </div>
-        )}
-
-        {resolvedVideoUrl && (
-          <video
-            key={currentVideo.id}
-            ref={videoRef}
-            src={resolvedVideoUrl}
-            playsInline
-            loop
-            muted={isMuted}
-            preload={getVideoPreloadForQuality(prefs.videoQuality)}
-            onCanPlay={() => setBuffering(false)}
-            onWaiting={() => setBuffering(true)}
-            onPlaying={() => setBuffering(false)}
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
-            onTimeUpdate={(e) => {
-              const cur = e.currentTarget.currentTime || 0;
-              const dur = e.currentTarget.duration || 0;
-              setCurrentTime(cur);
-              setProgress(dur > 0 ? (cur / dur) * 100 : 0);
-            }}
-            className="w-full h-full max-h-[100dvh] object-contain"
+        {/* Subtle ambient backdrop on desktop */}
+        {resolvedPosterUrl && (
+          <div
+            aria-hidden="true"
+            className="hidden sm:block absolute inset-0 bg-cover bg-center opacity-25 blur-3xl scale-110 pointer-events-none"
+            style={{ backgroundImage: `url(${resolvedPosterUrl})` }}
           />
         )}
+
+        <div className="relative w-full h-full sm:w-auto sm:h-[94dvh] sm:aspect-[9/16] sm:max-w-[460px] flex items-center justify-center bg-black sm:rounded-3xl sm:overflow-hidden sm:border sm:border-white/10 sm:shadow-2xl">
+          {(!resolvedVideoUrl || buffering) && !videoError && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/45 pointer-events-none gap-3">
+              <div className="w-12 h-12 rounded-full border-4 border-white/20 border-t-[#D95D24] animate-spin" />
+              <span className="text-xs text-white/85 font-medium">वीडियो लोड हो रहा है...</span>
+            </div>
+          )}
+
+          {videoError && (
+            <div
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/85 p-6 text-center gap-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <VideoOff className="w-10 h-10 text-amber-400" />
+              <p className="text-sm font-semibold text-white">वीडियो चलने में समस्या आई</p>
+              <p className="text-xs text-white/70 max-w-[260px]">
+                अपना इंटरनेट कनेक्शन जांचें और दोबारा कोशिश करें।
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setVideoError(false);
+                  setBuffering(true);
+                  setRetryKey((k) => k + 1);
+                }}
+                className="hs-btn min-h-[42px] px-5 py-2 rounded-full bg-[#D95D24] hover:bg-[#c2501c] text-white text-xs font-bold inline-flex items-center gap-2 shadow-lg"
+              >
+                <RefreshCw className="w-4 h-4" />
+                पुनः प्रयास करें
+              </button>
+            </div>
+          )}
+
+          {resolvedVideoUrl && (
+            <video
+              key={`${currentVideo.id}-${retryKey}`}
+              ref={videoRef}
+              src={resolvedVideoUrl}
+              poster={resolvedPosterUrl || undefined}
+              playsInline
+              loop
+              muted={isMuted}
+              preload={getVideoPreloadForQuality(prefs.videoQuality)}
+              onCanPlay={() => {
+                setBuffering(false);
+                setVideoError(false);
+              }}
+              onWaiting={() => setBuffering(true)}
+              onPlaying={() => {
+                setBuffering(false);
+                setVideoError(false);
+              }}
+              onError={() => {
+                setBuffering(false);
+                setVideoError(true);
+              }}
+              onLoadedMetadata={(e) => {
+                e.currentTarget.playbackRate = playbackSpeed;
+                setDuration(e.currentTarget.duration || 0);
+              }}
+              onTimeUpdate={(e) => {
+                const cur = e.currentTarget.currentTime || 0;
+                const dur = e.currentTarget.duration || 0;
+                setCurrentTime(cur);
+                setProgress(dur > 0 ? (cur / dur) * 100 : 0);
+              }}
+              className="w-full h-full object-contain"
+            />
+          )}
+
+          {/* Light metadata preload for next Reel to make vertical swipe smoother */}
+          {resolvedNextUrl && nextVideo && nextVideo.id !== currentVideo.id && (
+            <video
+              key={`preload-${nextVideo.id}`}
+              src={resolvedNextUrl}
+              preload="metadata"
+              muted
+              playsInline
+              aria-hidden="true"
+              className="hidden"
+            />
+          )}
+        </div>
 
         {/* Double-tap heart burst */}
         {heartBurst && (
@@ -531,8 +675,20 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
 
         {/* Toast Feedback */}
         {statusToast && (
-          <div className="absolute top-20 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-black/75 backdrop-blur-md text-xs font-semibold text-white border border-white/15 shadow-xl pointer-events-none">
-            {statusToast}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-20 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-black/80 backdrop-blur-md text-xs font-semibold text-white border border-white/15 shadow-xl flex items-center gap-2.5 max-w-[90vw]"
+          >
+            <span className="truncate">{statusToast}</span>
+            {downloadRetryReady && (
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="px-2.5 py-0.5 rounded-full bg-[#D95D24] text-white text-[11px] font-bold shrink-0"
+              >
+                फिर प्रयास
+              </button>
+            )}
           </div>
         )}
 

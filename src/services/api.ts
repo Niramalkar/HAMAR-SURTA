@@ -327,7 +327,7 @@ export function uploadPrivateMediaWithProgress(
   });
 }
 
-export async function downloadProtectedFile(url: string, filename: string): Promise<void> {
+export async function downloadProtectedFile(url: string, filename: string): Promise<'blob' | 'direct'> {
   const normalizedUrl = resolveAssetUrl(url);
   let blob: Blob | null = null;
   if (parseVirtualMediaRef(normalizedUrl)) {
@@ -336,19 +336,41 @@ export async function downloadProtectedFile(url: string, filename: string): Prom
       throw new Error('यह फ़ाइल क्लाउड/लोकल स्टोरेज में उपलब्ध नहीं है।');
     }
   } else {
+    const isCrossOriginHttp =
+      /^https?:\/\//i.test(normalizedUrl) &&
+      typeof window !== 'undefined' &&
+      !normalizedUrl.startsWith(window.location.origin);
     const headers: HeadersInit = {};
-    if (inMemoryToken) {
+    if (inMemoryToken && !isCrossOriginHttp) {
       headers['Authorization'] = `Bearer ${inMemoryToken}`;
     }
     const targetUrl = normalizedUrl.startsWith('/api/media/')
       ? `${normalizedUrl}${normalizedUrl.includes('?') ? '&' : '?'}download=1`
       : normalizedUrl;
-    const resp = await fetch(targetUrl, { headers });
-    if (!resp.ok) {
-      const errBody = await resp.json().catch(() => ({})) as { error?: string };
-      throw new Error(errBody.error || 'फ़ाइल डाउनलोड करने की अनुमति नहीं है या फ़ाइल उपलब्ध नहीं है।');
+    try {
+      const resp = await fetch(targetUrl, {
+        headers,
+        mode: isCrossOriginHttp ? 'cors' : 'same-origin',
+      });
+      if (!resp.ok) {
+        const errBody = await resp.json().catch(() => ({})) as { error?: string };
+        throw new Error(errBody.error || 'फ़ाइल डाउनलोड करने की अनुमति नहीं है या फ़ाइल उपलब्ध नहीं है।');
+      }
+      blob = await resp.blob();
+    } catch (err) {
+      // Cross-origin Firebase Storage URLs without CORS headers can still trigger direct download via anchor
+      if (isCrossOriginHttp && !(err instanceof Error && err.message.includes('अनुमति नहीं है'))) {
+        const directLink = document.createElement('a');
+        directLink.href = targetUrl;
+        directLink.download = filename;
+        directLink.rel = 'noopener noreferrer';
+        document.body.appendChild(directLink);
+        directLink.click();
+        document.body.removeChild(directLink);
+        return 'direct';
+      }
+      throw err instanceof Error ? err : new Error('फ़ाइल डाउनलोड असफल रहा। कृपया पुनः प्रयास करें।');
     }
-    blob = await resp.blob();
   }
   const objectUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -358,4 +380,5 @@ export async function downloadProtectedFile(url: string, filename: string): Prom
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+  return 'blob';
 }

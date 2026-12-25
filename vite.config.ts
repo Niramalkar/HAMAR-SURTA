@@ -48,6 +48,24 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      chunkSizeWarningLimit: 650,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('firebase/firestore')) return 'vendor-firebase-firestore';
+            if (id.includes('firebase/storage')) return 'vendor-firebase-storage';
+            if (id.includes('firebase/auth') || id.includes('@firebase/auth')) return 'vendor-firebase-auth';
+            if (id.includes('firebase') || id.includes('@firebase')) return 'vendor-firebase-core';
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('qrcode')) return 'vendor-qr';
+            if (id.includes('react-dom') || id.includes('/react/')) return 'vendor-react';
+            return undefined;
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

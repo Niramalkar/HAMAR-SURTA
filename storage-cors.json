@@ -1,0 +1,19 @@
+[
+  {
+    "origin": [
+      "https://niramalkar.github.io",
+      "https://*.run.app",
+      "http://localhost:3000",
+      "http://127.0.0.1:4173"
+    ],
+    "method": ["GET", "HEAD", "OPTIONS"],
+    "responseHeader": [
+      "Content-Type",
+      "Content-Length",
+      "Content-Range",
+      "Accept-Ranges",
+      "Content-Disposition"
+    ],
+    "maxAgeSeconds": 3600
+  }
+]

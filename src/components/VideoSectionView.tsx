@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { PostItem, UserPublic } from '../types';
 import { formatHindiDateTime } from '../services/api';
 import type { MediaPreferences } from '../utils/mediaHub';
 import { PostCard } from './PostCard';
-import { ResolvedVideo } from './ResolvedMedia';
+import { ResolvedImg, ResolvedVideo } from './ResolvedMedia';
 import { MediaActionsMenu } from './MediaActionsMenu';
 import { ReelsViewerModal } from './ReelsViewerModal';
 import {
@@ -15,6 +15,56 @@ import {
   Search,
   Video,
 } from 'lucide-react';
+
+const LazyReelThumb: React.FC<{ post: PostItem }> = ({ post }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [inView, setInView] = useState(false);
+
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setInView(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '240px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div ref={containerRef} className="w-full h-full bg-slate-950 relative">
+      {inView ? (
+        <ResolvedVideo
+          src={post.mediaUrl}
+          poster={post.coverUrl || undefined}
+          preload="metadata"
+          muted
+          playsInline
+          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+        />
+      ) : post.coverUrl ? (
+        <ResolvedImg
+          src={post.coverUrl}
+          alt={post.caption || post.authorName}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-slate-900 via-slate-950 to-slate-900">
+          <Film className="w-8 h-8 text-white/25" />
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface VideoSectionViewProps {
   posts: PostItem[];
@@ -215,13 +265,7 @@ export const VideoSectionView: React.FC<VideoSectionViewProps> = ({
                 aria-label={`${post.caption || post.authorName} — Reels में देखें`}
                 className="w-full h-full block relative text-left"
               >
-                <ResolvedVideo
-                  src={post.mediaUrl}
-                  preload="metadata"
-                  muted
-                  playsInline
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                />
+                <LazyReelThumb post={post} />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-black/35 flex flex-col justify-between p-3">
                   <div className="flex items-start justify-between pr-9">
                     <span className="text-[11px] font-semibold text-white/90 flex items-center gap-1 drop-shadow">

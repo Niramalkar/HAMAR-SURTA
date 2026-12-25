@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   apiFetch,
   downloadProtectedFile,
@@ -24,6 +24,7 @@ import { removeHiddenBundledId } from './utils/galleryPin';
 import {
   type MediaPreferences,
   clearLocalTrashEntries,
+  computeNextVisibleCount,
   loadMediaPreferences,
   loadSavedPostIds,
   pushLocalTrashEntry,
@@ -50,18 +51,39 @@ import { AuthGate } from './components/AuthGate';
 import { StoriesBar } from './components/StoriesBar';
 import { PostCard } from './components/PostCard';
 import { ComposerModal } from './components/ComposerModal';
-import { PhotoGalleryView } from './components/PhotoGalleryView';
-import { VideoSectionView } from './components/VideoSectionView';
-import { AudioSectionView } from './components/AudioSectionView';
-import { ChhattisgarhHubView } from './components/ChhattisgarhHubView';
-import { FriendsFollowView } from './components/FriendsFollowView';
-import { PrivateVaultView } from './components/PrivateVaultView';
-import { NotificationsView } from './components/NotificationsView';
-import { ProfileView } from './components/ProfileView';
-import { AdminPanelView } from './components/AdminPanelView';
 import { AdmissionGateBanner } from './components/AdmissionGateBanner';
-import { LinkMemoriesView } from './components/LinkMemoriesView';
 import { QrPhotoModal } from './components/QrPhotoModal';
+
+const PhotoGalleryView = lazy(() =>
+  import('./components/PhotoGalleryView').then((m) => ({ default: m.PhotoGalleryView }))
+);
+const VideoSectionView = lazy(() =>
+  import('./components/VideoSectionView').then((m) => ({ default: m.VideoSectionView }))
+);
+const AudioSectionView = lazy(() =>
+  import('./components/AudioSectionView').then((m) => ({ default: m.AudioSectionView }))
+);
+const ChhattisgarhHubView = lazy(() =>
+  import('./components/ChhattisgarhHubView').then((m) => ({ default: m.ChhattisgarhHubView }))
+);
+const FriendsFollowView = lazy(() =>
+  import('./components/FriendsFollowView').then((m) => ({ default: m.FriendsFollowView }))
+);
+const PrivateVaultView = lazy(() =>
+  import('./components/PrivateVaultView').then((m) => ({ default: m.PrivateVaultView }))
+);
+const NotificationsView = lazy(() =>
+  import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView }))
+);
+const ProfileView = lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const AdminPanelView = lazy(() =>
+  import('./components/AdminPanelView').then((m) => ({ default: m.AdminPanelView }))
+);
+const LinkMemoriesView = lazy(() =>
+  import('./components/LinkMemoriesView').then((m) => ({ default: m.LinkMemoriesView }))
+);
 import { PhotoLightboxModal } from './components/PhotoLightboxModal';
 import { ReelsViewerModal } from './components/ReelsViewerModal';
 import { ResolvedImg } from './components/ResolvedMedia';
@@ -253,6 +275,8 @@ function MainApp() {
   const [homeFeedFilter, setHomeFeedFilter] = useState<
     'all' | 'photo' | 'shlok' | 'video' | 'audio' | 'cg'
   >('all');
+  const [visiblePostCount, setVisiblePostCount] = useState(8);
+  const feedSentinelRef = useRef<HTMLDivElement>(null);
   const [loadingFeed, setLoadingFeed] = useState(false);
   const [feedError, setFeedError] = useState('');
 
@@ -700,6 +724,32 @@ function MainApp() {
       );
     });
   }, [activePosts, homeFeedFilter, globalSearch]);
+
+  const visibleHomePosts = useMemo(
+    () => filteredHomePosts.slice(0, visiblePostCount),
+    [filteredHomePosts, visiblePostCount]
+  );
+  const hasMoreHomePosts = visibleHomePosts.length < filteredHomePosts.length;
+
+  useEffect(() => {
+    setVisiblePostCount(8);
+  }, [homeFeedFilter, globalSearch]);
+
+  useEffect(() => {
+    if (activeTab !== 'home' || !hasMoreHomePosts) return;
+    const node = feedSentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisiblePostCount((prev) => computeNextVisibleCount(prev, filteredHomePosts.length, 8));
+        }
+      },
+      { rootMargin: '320px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [activeTab, hasMoreHomePosts, filteredHomePosts.length]);
 
   const homePhotos = useMemo(
     () => filteredHomePosts.filter((p) => p.mediaType === 'photo' && Boolean(p.mediaUrl)),
@@ -1340,7 +1390,7 @@ function MainApp() {
                 </div>
               ) : (
                 <div className="space-y-5">
-                  {filteredHomePosts.map((post) => (
+                  {visibleHomePosts.map((post) => (
                     <PostCard
                       key={post.id}
                       post={post}
@@ -1370,11 +1420,34 @@ function MainApp() {
                       }}
                     />
                   ))}
+                  {hasMoreHomePosts && (
+                    <div ref={feedSentinelRef} className="pt-2 pb-4 flex flex-col items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisiblePostCount((prev) =>
+                            computeNextVisibleCount(prev, filteredHomePosts.length, 8)
+                          )
+                        }
+                        className="hs-btn min-h-[42px] px-5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-[#171A21]/90 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#D95D24]/60 shadow-xs"
+                      >
+                        और पोस्ट लोड करें ({filteredHomePosts.length - visibleHomePosts.length} शेष)
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           )}
 
+          <Suspense
+            fallback={
+              <div className="bg-white/90 dark:bg-[#171A21]/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 flex flex-col items-center justify-center gap-3 text-xs text-slate-500">
+                <div className="w-8 h-8 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-[#D95D24] animate-spin" />
+                <span>सेक्शन लोड हो रहा है...</span>
+              </div>
+            }
+          >
           {activeTab === 'photos' && (
             <PhotoGalleryView
               posts={activePosts}
@@ -1580,6 +1653,7 @@ function MainApp() {
               onGalleryCleared={handleGalleryCleared}
             />
           )}
+          </Suspense>
         </main>
 
         {/* Right Cultural & Community Sidebar (Desktop) */}

@@ -292,3 +292,35 @@ export function buildPostShareLink(postId: string, baseUrl?: string): string {
   const cleanOrigin = origin.split('#')[0].split('?')[0];
   return `${cleanOrigin}#post-${encodeURIComponent(postId)}`;
 }
+
+export const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
+export type PlaybackSpeed = (typeof PLAYBACK_SPEEDS)[number];
+
+export function nextPlaybackSpeed(current: number): PlaybackSpeed {
+  const idx = PLAYBACK_SPEEDS.findIndex((s) => Math.abs(s - current) < 0.01);
+  if (idx < 0 || idx === PLAYBACK_SPEEDS.length - 1) return PLAYBACK_SPEEDS[0];
+  return PLAYBACK_SPEEDS[idx + 1];
+}
+
+export function buildSafeDownloadFilename(
+  postId: string,
+  ext: string,
+  prefix = 'hamar-surta'
+): string {
+  const cleanId = String(postId || 'media')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 48) || 'media';
+  const normalizedExt = ext.startsWith('.') ? ext : `.${ext}`;
+  const safeExt = /^\.[a-zA-Z0-9]{2,6}$/.test(normalizedExt) ? normalizedExt.toLowerCase() : '.mp4';
+  return `${prefix}-${cleanId}${safeExt}`;
+}
+
+export function computeNextVisibleCount(
+  current: number,
+  total: number,
+  step = 8
+): number {
+  if (total <= 0) return 0;
+  return Math.min(total, Math.max(step, current + step));
+}
+
