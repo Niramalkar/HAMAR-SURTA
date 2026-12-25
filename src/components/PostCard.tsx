@@ -404,7 +404,7 @@ export const PostCard: React.FC<PostCardProps> = ({
       )}
 
       {post.mediaType === 'video' && post.mediaUrl && (
-        <div className="relative bg-black max-h-[520px] flex items-center justify-center group">
+        <div className="relative bg-black max-h-[520px] flex items-center justify-center group overflow-hidden">
           <ResolvedVideo
             ref={videoRef}
             src={post.mediaUrl}
@@ -415,7 +415,7 @@ export const PostCard: React.FC<PostCardProps> = ({
             onLoadedMetadata={(e) => {
               e.currentTarget.playbackRate = playbackSpeed;
             }}
-            className="w-full max-h-[520px]"
+            className="w-full max-h-[520px] object-contain"
           />
           <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
             {onOpenReelViewer ? (
@@ -431,18 +431,45 @@ export const PostCard: React.FC<PostCardProps> = ({
             ) : (
               <span />
             )}
-            <button
-              type="button"
-              onClick={() => {
-                const next = nextPlaybackSpeed(playbackSpeed);
-                setPlaybackSpeed(next);
-                showToast(`वीडियो स्पीड: ${next}x`);
-              }}
-              aria-label={`वीडियो स्पीड बदलें (${playbackSpeed}x)`}
-              className="hs-btn pointer-events-auto min-h-[30px] px-2.5 py-1 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md text-white text-[11px] font-bold tabular-nums border border-white/20 shadow-md"
-            >
-              {playbackSpeed}x
-            </button>
+            <div className="flex items-center gap-1.5 pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = nextPlaybackSpeed(playbackSpeed);
+                  setPlaybackSpeed(next);
+                  showToast(`वीडियो स्पीड: ${next}x`);
+                }}
+                aria-label={`वीडियो स्पीड बदलें (${playbackSpeed}x)`}
+                className="hs-btn min-h-[30px] px-2.5 py-1 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md text-white text-[11px] font-bold tabular-nums border border-white/20 shadow-md"
+              >
+                {playbackSpeed}x
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const el = videoRef.current as (HTMLVideoElement & {
+                    webkitRequestFullscreen?: () => Promise<void> | void;
+                    webkitEnterFullscreen?: () => void;
+                  }) | null;
+                  if (!el) return;
+                  if (el.requestFullscreen) {
+                    el.requestFullscreen().catch(() => {
+                      if (el.webkitEnterFullscreen) el.webkitEnterFullscreen();
+                    });
+                  } else if (el.webkitRequestFullscreen) {
+                    void el.webkitRequestFullscreen();
+                  } else if (el.webkitEnterFullscreen) {
+                    el.webkitEnterFullscreen();
+                  } else {
+                    showToast('फुल स्क्रीन उपलब्ध नहीं है।');
+                  }
+                }}
+                aria-label="वीडियो फुल स्क्रीन में देखें"
+                className="hs-btn min-h-[30px] min-w-[30px] p-1.5 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md text-white flex items-center justify-center border border-white/20 shadow-md"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       )}

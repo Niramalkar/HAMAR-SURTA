@@ -114,8 +114,38 @@ interface PendingSignupMeta {
 }
 
 let activeRecaptchaVerifier: RecaptchaVerifier | null = null;
+const STORAGE_UNAVAILABLE_KEY = 'hamar_surta_storage_unavailable_ts';
+const STORAGE_RETRY_COOLDOWN_MS = 10 * 60 * 1000;
 let storageUnavailableCache = false;
 let pendingAvatarBlob: { blob: Blob; filename: string } | null = null;
+
+function isStorageTemporarilyUnavailable(): boolean {
+  if (storageUnavailableCache) return true;
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = sessionStorage.getItem(STORAGE_UNAVAILABLE_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (Number.isFinite(ts) && Date.now() - ts < STORAGE_RETRY_COOLDOWN_MS) {
+      storageUnavailableCache = true;
+      return true;
+    }
+    sessionStorage.removeItem(STORAGE_UNAVAILABLE_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+  return false;
+}
+
+function markStorageTemporarilyUnavailable(): void {
+  storageUnavailableCache = true;
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(STORAGE_UNAVAILABLE_KEY, String(Date.now()));
+  } catch {
+    // Ignore storage access errors
+  }
+}
 let pendingLinkCredential: { email: string; credential: AuthCredential } | null = null;
 
 export function getPendingLinkEmail(): string {
@@ -3109,7 +3139,7 @@ async function uploadToCloudWithFallback(
   const storagePath = `${folder}/${ownerId}/${safeName}`;
   const mimeType = (optimized.mimeType || 'application/octet-stream').slice(0, 100);
 
-  if (!storageUnavailableCache) {
+  if (!isStorageTemporarilyUnavailable()) {
     try {
       const downloadUrl = await uploadToFirebaseStorageResumable(
         optimized.blob,
@@ -3131,7 +3161,7 @@ async function uploadToCloudWithFallback(
         throw new Error('इंटरनेट कनेक्शन बंद हो गया है। कृपया पुनः प्रयास करें।');
       }
       if (shouldFallbackFromStorageError(storageErr)) {
-        storageUnavailableCache = true;
+        markStorageTemporarilyUnavailable();
       } else {
         throw new Error(formatCloudErrorMessage(storageErr));
       }
@@ -3144,6 +3174,7 @@ async function uploadToCloudWithFallback(
     isPrivate: options.isPrivate,
     privateMediaId: options.privateMediaId,
     onProgress: options.onProgress,
+    skipOptimize: true,
   });
   return { ...fallbackRes, storageBackend: 'firestore_cloud' };
 }
@@ -3156,16 +3187,23 @@ async function uploadChunkedCloudMediaInternal(
     isPrivate: boolean;
     privateMediaId?: string;
     onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void;
+    skipOptimize?: boolean;
   }
 ): Promise<{ url: string; signedUrl: string; size: number; mimeType: string }> {
   const { profile } = await requireCloudCaller();
 
   const maxDim =
     options.purpose === 'avatar' ? 600 : options.purpose === 'background' ? 1440 : 1600;
-  const optimized = await optimizeImageFileForUpload(file, filename, {
-    maxDimension: maxDim,
-    quality: 0.85,
-  });
+  const optimized = options.skipOptimize
+    ? {
+        blob: file,
+        filename,
+        mimeType: (file.type || '').toLowerCase() || 'application/octet-stream',
+      }
+    : await optimizeImageFileForUpload(file, filename, {
+        maxDimension: maxDim,
+        quality: 0.85,
+      });
 
   if (optimized.blob.size > MAX_CLOUD_MEDIA_BYTES) {
     throw new Error(

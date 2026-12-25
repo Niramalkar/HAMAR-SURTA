@@ -220,17 +220,57 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
     }
   }, [resolvedVideoUrl, isPaused, isMuted, playbackSpeed, prefs.autoPlayReels, videoError, retryKey]);
 
-  const toggleFullscreen = async () => {
+  const seekBySeconds = useCallback((deltaSec: number) => {
+    const el = videoRef.current;
+    if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    const nextTime = Math.min(el.duration, Math.max(0, el.currentTime + deltaSec));
+    el.currentTime = nextTime;
+    setCurrentTime(nextTime);
+    setProgress((nextTime / el.duration) * 100);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const container = containerRef.current as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    }) | null;
+    const videoEl = videoRef.current as (HTMLVideoElement & {
+      webkitEnterFullscreen?: () => void;
+    }) | null;
+
     try {
-      if (!document.fullscreenElement && containerRef.current?.requestFullscreen) {
-        await containerRef.current.requestFullscreen();
-      } else if (document.fullscreenElement && document.exitFullscreen) {
-        await document.exitFullscreen();
+      const activeFs = doc.fullscreenElement || doc.webkitFullscreenElement;
+      if (!activeFs) {
+        if (container?.requestFullscreen) {
+          await container.requestFullscreen();
+        } else if (container?.webkitRequestFullscreen) {
+          await container.webkitRequestFullscreen();
+        } else if (videoEl?.webkitEnterFullscreen) {
+          // iOS Safari native video fullscreen
+          videoEl.webkitEnterFullscreen();
+        } else {
+          showToast('इस ब्राउज़र में फुल स्क्रीन उपलब्ध नहीं है।');
+        }
+      } else if (doc.exitFullscreen) {
+        await doc.exitFullscreen();
+      } else if (doc.webkitExitFullscreen) {
+        await doc.webkitExitFullscreen();
       }
     } catch {
+      if (videoEl?.webkitEnterFullscreen) {
+        try {
+          videoEl.webkitEnterFullscreen();
+          return;
+        } catch {
+          // Fallback message below
+        }
+      }
       showToast('फुल स्क्रीन उपलब्ध नहीं है।');
     }
-  };
+  }, [showToast]);
 
   const goNext = useCallback(() => {
     if (videos.length <= 1) return;
@@ -244,6 +284,11 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+        if (e.key === 'Escape' && showComments) setShowComments(false);
+        return;
+      }
       if (showComments) {
         if (e.key === 'Escape') setShowComments(false);
         return;
@@ -251,14 +296,23 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
       if (e.key === 'Escape') onClose();
       else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') goNext();
       else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') goPrev();
-      else if (e.key === ' ') {
+      else if (e.key === 'j' || e.key === 'J') seekBySeconds(-5);
+      else if (e.key === 'l' || e.key === 'L') seekBySeconds(5);
+      else if (e.key === 'f' || e.key === 'F') void toggleFullscreen();
+      else if (e.key === 'm' || e.key === 'M') {
+        setIsMuted((prev) => {
+          const next = !prev;
+          onUpdatePref('mutedByDefault', next);
+          return next;
+        });
+      } else if (e.key === ' ') {
         e.preventDefault();
         setIsPaused((p) => !p);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goNext, goPrev, onClose, showComments]);
+  }, [goNext, goPrev, onClose, onUpdatePref, seekBySeconds, showComments, toggleFullscreen]);
 
   if (!currentVideo) return null;
 
@@ -501,7 +555,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
             onClick={() => void toggleFullscreen()}
             aria-label={isFullscreen ? 'फुल स्क्रीन बंद करें' : 'फुल स्क्रीन खोलें'}
             data-testid="reels-fullscreen-btn"
-            className="hs-btn hidden sm:flex min-h-[40px] min-w-[40px] rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md items-center justify-center border border-white/15"
+            className="hs-btn flex min-h-[40px] min-w-[40px] rounded-full bg-black/50 hover:bg-black/75 backdrop-blur-md items-center justify-center border border-white/20"
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
@@ -846,7 +900,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
           </div>
 
           {/* Seekable Progress Bar */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setIsPaused((p) => !p)}
@@ -854,6 +908,14 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
               className="text-white shrink-0 p-1"
             >
               {isPaused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => seekBySeconds(-5)}
+              aria-label="5 सेकंड पीछे करें"
+              className="text-[10px] font-bold text-white/85 hover:text-white px-1.5 py-0.5 rounded bg-white/10 shrink-0 tabular-nums"
+            >
+              -5s
             </button>
             <input
               type="range"
@@ -865,6 +927,14 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
               aria-label="वीडियो प्रोग्रेस बार"
               className="flex-1 h-1.5 accent-[#D95D24] cursor-pointer rounded-full"
             />
+            <button
+              type="button"
+              onClick={() => seekBySeconds(5)}
+              aria-label="5 सेकंड आगे करें"
+              className="text-[10px] font-bold text-white/85 hover:text-white px-1.5 py-0.5 rounded bg-white/10 shrink-0 tabular-nums"
+            >
+              +5s
+            </button>
             <span className="text-[11px] font-medium tabular-nums text-white/80 shrink-0 min-w-[70px] text-right">
               {formatPlaybackTime(currentTime)} / {formatPlaybackTime(duration)}
             </span>

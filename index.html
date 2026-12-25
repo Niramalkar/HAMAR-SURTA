@@ -6,6 +6,10 @@
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
     <meta http-equiv="Pragma" content="no-cache" />
     <meta http-equiv="Expires" content="0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' https://apis.google.com https://accounts.google.com https://www.google.com https://www.gstatic.com https://*.firebaseapp.com https://*.firebasestorage.app; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: http: data: blob:; media-src 'self' https: http: data: blob:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://*.firebasestorage.app https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebasestorage.googleapis.com https://accounts.google.com https://apis.google.com https://www.google.com https://www.gstatic.com wss://*.firebaseio.com https://*.run.app blob: data:; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com https://www.google.com https://recaptcha.google.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self';"
+    />
     <link rel="icon" type="image/x-icon" href="./favicon.ico" />
     <title>हमर सुरता (HAMAR SURTA) — छत्तीसगढ़ी संस्कृति व यादें</title>
     <meta
@@ -59,37 +63,7 @@
     <div id="root"></div>
     <script type="module" src="./src/main.tsx"></script>
     <!-- RAW_STATIC_FALLBACK_START -->
-    <script>
-      (function () {
-        var timer = setTimeout(function () {
-          if (window.__HAMAR_SURTA_MOUNTED__) return;
-          var root = document.getElementById('root');
-          if (root && root.children.length > 0) return;
-          fetch('./docs/index.html', { cache: 'no-store' })
-            .then(function (resp) {
-              if (resp.ok) {
-                var target = './docs/' + (window.location.search || '') + (window.location.hash || '');
-                window.location.replace(target);
-              } else {
-                throw new Error('docs_missing');
-              }
-            })
-            .catch(function () {
-              if (root) {
-                root.innerHTML =
-                  '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:sans-serif;background:#FAF6F0;color:#11141B;text-align:center;">' +
-                  '<div style="max-width:460px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;">' +
-                  '<h2 style="margin:0 0 10px;font-size:18px;">हमर सुरता — GitHub Pages सेटअप</h2>' +
-                  '<p style="margin:0;font-size:14px;color:#475569;line-height:1.6;">GitHub Repository की Settings → Pages में Source को <b>GitHub Actions</b> या <b>Deploy from a branch (main → /docs)</b> पर सेट करें।</p>' +
-                  '</div></div>';
-              }
-            });
-        }, 1800);
-        window.addEventListener('DOMContentLoaded', function () {
-          if (window.__HAMAR_SURTA_MOUNTED__) clearTimeout(timer);
-        });
-      })();
-    </script>
+    <script src="./raw-fallback.js" defer></script>
     <!-- RAW_STATIC_FALLBACK_END -->
   </body>
 </html>

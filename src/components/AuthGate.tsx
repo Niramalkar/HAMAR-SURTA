@@ -896,10 +896,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     <div className="space-y-4">
                       <div className="space-y-1">
                         <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                          सुरक्षित पासवर्ड बनाएं
+                          हमर सुरता का नया पासवर्ड बनाएं
                         </h3>
                         <p className="text-xs text-slate-600 dark:text-slate-300">
-                          आपका पासवर्ड केवल Firebase Authentication सुरक्षित रखता है।
+                          यह केवल इस ऐप का पासवर्ड है (अपना Google पासवर्ड यहाँ न लिखें)। यह Firebase Authentication में सुरक्षित रहता है।
                         </p>
                       </div>
 

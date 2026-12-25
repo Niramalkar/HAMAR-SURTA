@@ -18,6 +18,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Cloud,
+  RefreshCw,
 } from 'lucide-react';
 
 interface QueuedMediaItem {
@@ -121,6 +122,58 @@ export const GalleryQuickUploadModal: React.FC<GalleryQuickUploadModalProps> = (
       }
       return prev.filter((item) => item.id !== id);
     });
+  };
+
+  const retrySingleItem = async (item: QueuedMediaItem) => {
+    if (uploading) return;
+    setError('');
+    setSummaryMsg('');
+    setUploading(true);
+    setQueue((prev) =>
+      prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 5, error: undefined } : q))
+    );
+    try {
+      const uploaded = await uploadPublicMediaWithProgress(
+        item.file,
+        item.file.name,
+        (pct) => {
+          setQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q))
+          );
+        },
+        'media'
+      );
+      const defaultCaption =
+        item.kind === 'video' ? `${album} — वीडियो याद` : `${album} — फ़ोटो याद`;
+      const finalCaption = (caption.trim() || defaultCaption).slice(0, FIELD_LIMITS.captionMax);
+      await apiFetch('/api/posts', {
+        method: 'POST',
+        body: JSON.stringify({
+          mediaType: item.kind,
+          mediaUrl: uploaded.url,
+          coverUrl: '',
+          caption: finalCaption,
+          album,
+          playlist: '',
+          chhattisgarhCategory: 'संस्कृति',
+          isCloudGallery: item.kind === 'photo' ? isCloudGallery : true,
+          fileSizeBytes: uploaded.size || item.file.size || 0,
+        }),
+      });
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, status: 'done', progress: 100 } : q))
+      );
+      setSummaryMsg(`${item.file.name} सफलतापूर्वक अपलोड हो गई!`);
+      onUploaded();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'अपलोड असफल रहा।';
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: msg } : q))
+      );
+      setError(msg);
+    } finally {
+      setUploading(false);
+    }
   };
 
   const handleUploadAll = async (e: React.FormEvent) => {
@@ -392,7 +445,18 @@ export const GalleryQuickUploadModal: React.FC<GalleryQuickUploadModalProps> = (
                         </p>
                       )}
                       {item.status === 'error' && (
-                        <p className="text-[11px] text-red-600 truncate">{item.error}</p>
+                        <div className="space-y-1">
+                          <p className="text-[11px] text-red-600 line-clamp-2">{item.error}</p>
+                          <button
+                            type="button"
+                            disabled={uploading}
+                            onClick={() => void retrySingleItem(item)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#D95D24] text-white text-[10px] font-semibold hover:opacity-95 disabled:opacity-50"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            पुनः प्रयास
+                          </button>
+                        </div>
                       )}
                     </div>
 
