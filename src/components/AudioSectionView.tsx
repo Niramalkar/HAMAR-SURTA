@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../services/api';
 import { FIELD_LIMITS, type PlaylistItem, type PostItem, type UserPublic } from '../types';
 import { ResolvedImg } from './ResolvedMedia';
@@ -14,7 +14,11 @@ import {
   SkipBack,
   SkipForward,
   AlertCircle,
+  Bookmark,
 } from 'lucide-react';
+
+const SAVED_PLAYLIST = 'पसंदीदा गीत';
+const DEFAULT_AUDIO_COVER = './src/assets/images/cg_folk_music_1797066206089.jpg';
 
 interface AudioSectionViewProps {
   posts: PostItem[];
@@ -79,7 +83,11 @@ export const AudioSectionView: React.FC<AudioSectionViewProps> = ({
   const audioPosts = useMemo(() => {
     return posts.filter((p) => {
       if (p.mediaType !== 'audio') return false;
-      if (selectedPlaylist !== 'सभी' && p.playlist !== selectedPlaylist) return false;
+      if (selectedPlaylist === SAVED_PLAYLIST) {
+        if (!savedIds?.has(p.id)) return false;
+      } else if (selectedPlaylist !== 'सभी' && p.playlist !== selectedPlaylist) {
+        return false;
+      }
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         return (
@@ -90,13 +98,18 @@ export const AudioSectionView: React.FC<AudioSectionViewProps> = ({
       }
       return true;
     });
-  }, [posts, selectedPlaylist, searchTerm]);
+  }, [posts, selectedPlaylist, searchTerm, savedIds]);
+
+  const savedAudioCount = useMemo(
+    () => posts.filter((p) => p.mediaType === 'audio' && savedIds?.has(p.id)).length,
+    [posts, savedIds]
+  );
 
   const playlistNames = useMemo(() => {
     const set = new Set<string>(['सुआ अउ ददरिया', 'करमा अउ पंथी', 'लोकगीत', 'भक्ति']);
     playlists.forEach((pl) => set.add(pl.title));
     posts.filter((p) => p.mediaType === 'audio' && p.playlist).forEach((p) => set.add(p.playlist));
-    return ['सभी', ...Array.from(set)];
+    return ['सभी', SAVED_PLAYLIST, ...Array.from(set)];
   }, [playlists, posts]);
 
   const handleCreatePlaylist = async (e: React.FormEvent) => {
@@ -128,13 +141,51 @@ export const AudioSectionView: React.FC<AudioSectionViewProps> = ({
     }
   };
 
-  const handleStepTrack = (dir: -1 | 1) => {
-    if (audioPosts.length === 0) return;
-    const idx = currentTrack ? audioPosts.findIndex((t) => t.id === currentTrack.id) : -1;
-    const nextIdx =
-      idx === -1 ? 0 : (idx + dir + audioPosts.length) % audioPosts.length;
-    onSelectTrack(audioPosts[nextIdx]);
-  };
+  const handleStepTrack = useCallback(
+    (dir: -1 | 1) => {
+      if (audioPosts.length === 0) return;
+      const idx = currentTrack ? audioPosts.findIndex((t) => t.id === currentTrack.id) : -1;
+      const nextIdx =
+        idx === -1 ? 0 : (idx + dir + audioPosts.length) % audioPosts.length;
+      onSelectTrack(audioPosts[nextIdx]);
+    },
+    [audioPosts, currentTrack, onSelectTrack]
+  );
+
+  // Background playback & lock-screen controls via Media Session API
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !currentTrack) {
+      return;
+    }
+    try {
+      const ms = navigator.mediaSession;
+      if (typeof MediaMetadata !== 'undefined') {
+        ms.metadata = new MediaMetadata({
+          title: currentTrack.caption || 'हमर सुरता गीत',
+          artist: currentTrack.authorName || 'छत्तीसगढ़ी लोकसंगीत',
+          album: currentTrack.playlist || 'हमर सुरता',
+          artwork: [
+            {
+              src: currentTrack.coverUrl || DEFAULT_AUDIO_COVER,
+              sizes: '512x512',
+              type: 'image/jpeg',
+            },
+          ],
+        });
+      }
+      ms.playbackState = isPlaying ? 'playing' : 'paused';
+      ms.setActionHandler('play', () => {
+        if (!isPlaying) onTogglePlay();
+      });
+      ms.setActionHandler('pause', () => {
+        if (isPlaying) onTogglePlay();
+      });
+      ms.setActionHandler('previoustrack', () => handleStepTrack(-1));
+      ms.setActionHandler('nexttrack', () => handleStepTrack(1));
+    } catch {
+      // Ignore Media Session errors on unsupported browsers
+    }
+  }, [currentTrack, isPlaying, onTogglePlay, handleStepTrack]);
 
   const handleShareAudio = async (track: PostItem) => {
     const text = `हमर सुरता पर सुनें: ${track.caption} — ${track.authorName}`;
@@ -255,7 +306,7 @@ export const AudioSectionView: React.FC<AudioSectionViewProps> = ({
         <div className="bg-gradient-to-r from-[#1A1D24] to-[#232833] text-white rounded-3xl p-5 space-y-4 shadow-sm">
           <div className="flex items-center gap-4">
             <ResolvedImg
-              src={currentTrack.coverUrl || './src/assets/images/cg_folk_music_1797066206089.jpg'}
+              src={currentTrack.coverUrl || DEFAULT_AUDIO_COVER}
               alt={currentTrack.playlist || 'ऑडियो'}
               referrerPolicy="no-referrer"
               className="w-16 h-16 rounded-2xl object-cover shrink-0"
@@ -334,13 +385,14 @@ export const AudioSectionView: React.FC<AudioSectionViewProps> = ({
               key={pl}
               type="button"
               onClick={() => setSelectedPlaylist(pl)}
-              className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 selectedPlaylist === pl
                   ? 'bg-white dark:bg-[#171A21] text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              {pl}
+              {pl === SAVED_PLAYLIST && <Bookmark className="w-3.5 h-3.5 text-[#D95D24]" />}
+              <span>{pl === SAVED_PLAYLIST ? `${pl} (${savedAudioCount})` : pl}</span>
             </button>
           ))}
         </div>
@@ -376,25 +428,36 @@ export const AudioSectionView: React.FC<AudioSectionViewProps> = ({
             const active = currentTrack?.id === track.id;
             return (
               <div key={track.id} className="p-4 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => (active ? onTogglePlay() : onSelectTrack(track))}
-                    aria-label={active && isPlaying ? 'रोकें' : 'चलाएं'}
-                    className={`min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center shrink-0 transition-colors ${
-                      active
-                        ? 'bg-[#D95D24] text-white'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-[#D95D24]/15'
-                    }`}
-                  >
-                    {active && isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-                  </button>
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0">
+                    <ResolvedImg
+                      src={track.coverUrl || DEFAULT_AUDIO_COVER}
+                      alt={track.caption || 'ऑडियो कवर'}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => (active ? onTogglePlay() : onSelectTrack(track))}
+                      aria-label={active && isPlaying ? 'रोकें' : 'चलाएं'}
+                      className={`absolute inset-0 flex items-center justify-center transition-colors ${
+                        active
+                          ? 'bg-[#D95D24]/80 text-white'
+                          : 'bg-black/35 text-white hover:bg-black/55'
+                      }`}
+                    >
+                      {active && isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5 fill-current" />}
+                    </button>
+                  </div>
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                       {track.caption}
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                       {track.authorName} · {track.playlist || 'लोकगीत'}
+                      {savedIds?.has(track.id) ? ' · पसंदीदा' : ''}
                     </p>
                   </div>
                 </div>

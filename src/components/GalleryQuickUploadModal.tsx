@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   apiFetch,
   formatBytes,
@@ -53,6 +53,7 @@ export const GalleryQuickUploadModal: React.FC<GalleryQuickUploadModalProps> = (
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const [summaryMsg, setSummaryMsg] = useState('');
+  const cancelRequestedRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -80,9 +81,18 @@ export const GalleryQuickUploadModal: React.FC<GalleryQuickUploadModalProps> = (
     setError('');
     setSummaryMsg('');
     const rejected: string[] = [];
+    const duplicates: string[] = [];
+    const existingKeys = new Set(
+      queue.map((item) => `${item.file.name}::${item.file.size}::${item.file.lastModified}`)
+    );
     const added: QueuedMediaItem[] = [];
 
     for (const f of fileList) {
+      const fp = `${f.name}::${f.size}::${f.lastModified}`;
+      if (existingKeys.has(fp)) {
+        duplicates.push(f.name);
+        continue;
+      }
       const check = validateMediaFileForType('story_media', f);
       if (!check.ok) {
         rejected.push(`${f.name}: केवल फ़ोटो या वीडियो चुनें।`);
@@ -96,6 +106,7 @@ export const GalleryQuickUploadModal: React.FC<GalleryQuickUploadModalProps> = (
         rejected.push(`${f.name}: वीडियो अपलोड अनुमति आवश्यक है।`);
         continue;
       }
+      existingKeys.add(fp);
       added.push({
         id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         file: f,
@@ -106,8 +117,15 @@ export const GalleryQuickUploadModal: React.FC<GalleryQuickUploadModalProps> = (
       });
     }
 
+    const notices: string[] = [];
     if (rejected.length > 0) {
-      setError(rejected.slice(0, 3).join(' '));
+      notices.push(rejected.slice(0, 3).join(' '));
+    }
+    if (duplicates.length > 0) {
+      notices.push(`${duplicates.length} डुप्लिकेट फ़ाइल पहले से सूची में हैं, उन्हें दोबारा नहीं जोड़ा गया।`);
+    }
+    if (notices.length > 0) {
+      setError(notices.join(' '));
     }
     if (added.length > 0) {
       setQueue((prev) => [...prev, ...added]);
@@ -183,13 +201,19 @@ export const GalleryQuickUploadModal: React.FC<GalleryQuickUploadModalProps> = (
       return;
     }
 
+    cancelRequestedRef.current = false;
     setError('');
     setSummaryMsg('');
     setUploading(true);
     let successCount = 0;
     let failCount = 0;
+    let cancelled = false;
 
     for (const item of queue) {
+      if (cancelRequestedRef.current) {
+        cancelled = true;
+        break;
+      }
       if (item.status === 'done') {
         successCount += 1;
         continue;
@@ -247,7 +271,9 @@ export const GalleryQuickUploadModal: React.FC<GalleryQuickUploadModalProps> = (
     if (successCount > 0) {
       onUploaded();
     }
-    if (failCount === 0 && successCount > 0) {
+    if (cancelled) {
+      setSummaryMsg(`अपलोड रोका गया — ${successCount} फ़ाइलें सुरक्षित हो गईं।`);
+    } else if (failCount === 0 && successCount > 0) {
       setSummaryMsg(`${successCount} फ़ाइलें गैलरी में सफलतापूर्वक अपलोड हो गईं!`);
       setTimeout(() => {
         onClose();
@@ -477,14 +503,26 @@ export const GalleryQuickUploadModal: React.FC<GalleryQuickUploadModalProps> = (
           )}
 
           <div className="flex items-center justify-end gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={uploading}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-            >
-              बंद करें
-            </button>
+            {uploading ? (
+              <button
+                type="button"
+                onClick={() => {
+                  cancelRequestedRef.current = true;
+                  setSummaryMsg('मौजूदा फ़ाइल के बाद अपलोड रोका जा रहा है...');
+                }}
+                className="min-h-[44px] px-4 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 text-xs font-semibold hover:bg-red-100"
+              >
+                अपलोड रद्द करें
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                बंद करें
+              </button>
+            )}
             <button
               type="submit"
               disabled={uploading || queue.length === 0}

@@ -116,6 +116,8 @@ import {
   QrCode,
   AlertCircle,
   BookOpen,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 
 const THEME_KEY = 'hamar_surta_theme';
@@ -279,6 +281,24 @@ function MainApp() {
   const feedSentinelRef = useRef<HTMLDivElement>(null);
   const [loadingFeed, setLoadingFeed] = useState(false);
   const [feedError, setFeedError] = useState('');
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+
+  useEffect(() => {
+    const handleOffline = () => setIsOffline(true);
+    const handleOnline = () => {
+      setIsOffline(false);
+      loadAllData();
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Saved posts, media preferences, Undo toast & global full-screen viewers
   const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
@@ -1151,6 +1171,34 @@ function MainApp() {
           </div>
         </div>
       </header>
+
+      {isOffline && (
+        <div
+          role="status"
+          data-testid="offline-banner"
+          className="relative z-20 bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-900 px-4 py-2 text-amber-900 dark:text-amber-100"
+        >
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+            <span className="flex items-center gap-2">
+              <WifiOff className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              आप अभी ऑफलाइन हैं — इंटरनेट जुड़ने पर लाइव सिंक फिर शुरू होगा।
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (navigator.onLine) {
+                  setIsOffline(false);
+                  loadAllData();
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              पुनः प्रयास
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main 3-Column Desktop / Responsive Layout */}
       <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 pt-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

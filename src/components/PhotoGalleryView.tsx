@@ -24,18 +24,23 @@ import { inferSafeExtension } from '../utils/cloudMedia';
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowUpDown,
+  Bookmark,
   Camera,
   CheckCircle2,
   Cloud,
   Download,
   Image as ImageIcon,
   KeyRound,
+  LayoutGrid,
+  List,
   Lock,
   Play,
   QrCode,
   Search,
   Trash2,
   Upload,
+  User as UserIcon,
   Video,
   X,
 } from 'lucide-react';
@@ -103,8 +108,10 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
   const [unlocked, setUnlocked] = useState<boolean>(() => isGallerySessionUnlocked());
   const [hiddenSeedIds, setHiddenSeedIds] = useState<Set<string>>(() => loadHiddenBundledIds());
 
-  const [mediaFilter, setMediaFilter] = useState<'all' | 'photo' | 'video'>('all');
+  const [mediaFilter, setMediaFilter] = useState<'all' | 'photo' | 'video' | 'mine' | 'saved'>('all');
   const [albumFilter, setAlbumFilter] = useState('सभी');
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [searchTerm, setSearchTerm] = useState('');
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [reelIndex, setReelIndex] = useState<number | null>(null);
@@ -137,17 +144,26 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
     let photos = 0;
     let videos = 0;
     let nssCount = 0;
+    let mine = 0;
+    let saved = 0;
     for (const item of allGalleryItems) {
       if (item.mediaType === 'video') videos += 1;
       else photos += 1;
       if (item.album === NSS_ALBUM_NAME) nssCount += 1;
+      if (currentProfile?.uid && item.authorId === currentProfile.uid) mine += 1;
+      if (savedIds.has(item.id)) saved += 1;
     }
-    return { total: allGalleryItems.length, photos, videos, nssCount };
-  }, [allGalleryItems]);
+    return { total: allGalleryItems.length, photos, videos, nssCount, mine, saved };
+  }, [allGalleryItems, currentProfile?.uid, savedIds]);
 
   const filteredItems = useMemo(() => {
-    return allGalleryItems.filter((p) => {
-      if (mediaFilter !== 'all' && p.mediaType !== mediaFilter) return false;
+    const list = allGalleryItems.filter((p) => {
+      if (mediaFilter === 'photo' && p.mediaType !== 'photo') return false;
+      if (mediaFilter === 'video' && p.mediaType !== 'video') return false;
+      if (mediaFilter === 'mine' && (!currentProfile?.uid || p.authorId !== currentProfile.uid)) {
+        return false;
+      }
+      if (mediaFilter === 'saved' && !savedIds.has(p.id)) return false;
       if (
         albumFilter !== 'सभी' &&
         p.album !== albumFilter &&
@@ -165,7 +181,12 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
       }
       return true;
     });
-  }, [allGalleryItems, mediaFilter, albumFilter, searchTerm]);
+    return [...list].sort((a, b) =>
+      sortOrder === 'newest'
+        ? (b.createdAtMs || 0) - (a.createdAtMs || 0)
+        : (a.createdAtMs || 0) - (b.createdAtMs || 0)
+    );
+  }, [allGalleryItems, mediaFilter, albumFilter, searchTerm, sortOrder, currentProfile?.uid, savedIds]);
 
   const filteredPhotos = useMemo(
     () => filteredItems.filter((i) => i.mediaType === 'photo'),
@@ -402,47 +423,92 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
         </div>
       )}
 
-      {/* Media Type & Search Row */}
-      <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
-        <div
-          className="flex items-center gap-1 p-1 bg-white/90 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-800 rounded-xl w-fit"
-          role="tablist"
-          aria-label="मीडिया प्रकार फ़िल्टर"
-        >
-          {[
-            { id: 'all' as const, label: `सभी (${counts.total})` },
-            { id: 'photo' as const, label: `फ़ोटो (${counts.photos})`, icon: ImageIcon },
-            { id: 'video' as const, label: `वीडियो (${counts.videos})`, icon: Video },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = mediaFilter === tab.id;
-            return (
+      {/* Media Type, Sort, View Toggle & Search Row */}
+      <div className="space-y-3">
+        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+          <div
+            className="flex items-center gap-1 p-1 bg-white/90 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-800 rounded-xl overflow-x-auto no-scrollbar max-w-full"
+            role="tablist"
+            aria-label="मीडिया प्रकार फ़िल्टर"
+          >
+            {[
+              { id: 'all' as const, label: `सभी (${counts.total})` },
+              { id: 'photo' as const, label: `फ़ोटो (${counts.photos})`, icon: ImageIcon },
+              { id: 'video' as const, label: `वीडियो (${counts.videos})`, icon: Video },
+              { id: 'mine' as const, label: `मेरी अपलोड (${counts.mine})`, icon: UserIcon },
+              { id: 'saved' as const, label: `पसंदीदा (${counts.saved})`, icon: Bookmark },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = mediaFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setMediaFilter(tab.id)}
+                  className={`hs-btn min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {Icon && <Icon className="w-3.5 h-3.5 shrink-0" />}
+                  <span className="tabular-nums">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setSortOrder((s) => (s === 'newest' ? 'oldest' : 'newest'))}
+              aria-label="क्रम बदलें"
+              data-testid="gallery-sort-btn"
+              className="hs-btn min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#171A21] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#D95D24]" />
+              <span>{sortOrder === 'newest' ? 'नया पहले' : 'पुराना पहले'}</span>
+            </button>
+            <div className="flex items-center p-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#171A21]">
               <button
-                key={tab.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setMediaFilter(tab.id)}
-                className={`hs-btn min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap flex items-center gap-1.5 ${
-                  active
-                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                onClick={() => setViewMode('grid')}
+                aria-label="ग्रिड व्यू"
+                aria-pressed={viewMode === 'grid'}
+                className={`p-1.5 rounded-lg transition-colors ${
+                  viewMode === 'grid'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                {Icon && <Icon className="w-3.5 h-3.5" />}
-                <span className="tabular-nums">{tab.label}</span>
+                <LayoutGrid className="w-4 h-4" />
               </button>
-            );
-          })}
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                aria-label="लिस्ट व्यू"
+                aria-pressed={viewMode === 'list'}
+                className={`p-1.5 rounded-lg transition-colors ${
+                  viewMode === 'list'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <List className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+        <div className="relative w-full">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
           <input
             type="search"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="फ़ोटो, वीडियो या कैप्शन खोजें..."
+            placeholder="फ़ोटो, वीडियो, सदस्य या कैप्शन खोजें..."
             aria-label="गैलरी खोजें"
             className="w-full min-h-[42px] pl-10 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#171A21] text-sm"
           />
@@ -480,6 +546,108 @@ export const PhotoGalleryView: React.FC<PhotoGalleryViewProps> = ({
             <Upload className="w-4 h-4" />
             नई फ़ोटो / वीडियो अपलोड करें
           </button>
+        </div>
+      ) : viewMode === 'list' ? (
+        <div
+          data-testid="gallery-list"
+          className="bg-white dark:bg-[#171A21] border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-visible shadow-sm"
+        >
+          {filteredItems.map((item) => {
+            const isVideo = item.mediaType === 'video';
+            return (
+              <div
+                key={item.id}
+                data-testid="gallery-card"
+                className="p-3 sm:p-3.5 flex items-center justify-between gap-3"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleOpenItem(item)}
+                  className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                >
+                  <div className={`relative w-16 h-16 rounded-xl overflow-hidden shrink-0 ${isVideo ? 'bg-slate-950' : 'bg-slate-100 dark:bg-slate-900'}`}>
+                    {isVideo ? (
+                      <>
+                        <ResolvedVideo
+                          src={item.mediaUrl}
+                          preload="metadata"
+                          muted
+                          playsInline
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                          <Play className="w-5 h-5 text-white fill-current" />
+                        </div>
+                      </>
+                    ) : (
+                      <ResolvedImg
+                        src={item.mediaUrl}
+                        alt={item.caption || item.authorName}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {item.caption || item.album || (isVideo ? 'वीडियो याद' : 'फ़ोटो याद')}
+                    </p>
+                    <p className="text-xs text-slate-500 truncate">
+                      {item.authorName} · {item.album || 'सामान्य'}
+                      {item.fileSizeBytes ? ` · ${formatBytes(item.fileSizeBytes)}` : ''}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      {isVideo ? 'वीडियो / Reel' : 'फ़ोटो'} ·{' '}
+                      {item.createdAtMs
+                        ? new Date(item.createdAtMs).toLocaleDateString('hi-IN')
+                        : ''}
+                    </p>
+                  </div>
+                </button>
+                <div className="flex items-center gap-0.5 shrink-0 text-slate-500">
+                  {canDownload && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rawExt = inferSafeExtension(item.mediaUrl);
+                        const safeExt = rawExt && rawExt !== '.bin' ? rawExt : isVideo ? '.mp4' : '.jpg';
+                        downloadProtectedFile(item.mediaUrl, `hamar-surta-${item.id}${safeExt}`);
+                      }}
+                      aria-label={isVideo ? 'वीडियो डाउनलोड करें' : 'फ़ोटो डाउनलोड करें'}
+                      className="hs-btn p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Download className="w-4 h-4" />
+                    </button>
+                  )}
+                  <MediaActionsMenu
+                    post={item}
+                    currentProfile={currentProfile}
+                    isAdmin={isAdmin}
+                    isSaved={savedIds.has(item.id)}
+                    onToggleSave={() => {
+                      onToggleSave(item.id);
+                      notify(savedIds.has(item.id) ? 'सेव से हटाया गया।' : 'गैलरी में सेव हुआ!');
+                    }}
+                    onOpenQr={onOpenQr}
+                    onPostUpdated={onPostUpdated}
+                    onPostDeleted={handleItemDeleted}
+                    onRequireAuth={onRequireAuth}
+                    canDownload={canDownload}
+                    isVideo={isVideo}
+                    videoQuality={mediaPrefs.videoQuality}
+                    onChangeVideoQuality={(q) => onUpdateMediaPref('videoQuality', q)}
+                    captionsEnabled={mediaPrefs.captionsEnabled}
+                    onToggleCaptions={() =>
+                      onUpdateMediaPref('captionsEnabled', !mediaPrefs.captionsEnabled)
+                    }
+                    onFeedback={notify}
+                  />
+                </div>
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div

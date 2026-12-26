@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   apiFetch,
+  formatBytes,
   formatHindiDateTime,
   uploadAdmitterBackground,
 } from '../services/api';
@@ -50,6 +51,10 @@ import {
   Download,
   UserPlus,
   Image as ImageIcon,
+  HardDrive,
+  Video,
+  Music,
+  Cloud,
 } from 'lucide-react';
 
 interface AdminPanelViewProps {
@@ -547,6 +552,46 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const admittedUsersCount = memberUsers.filter((u) => u.isApproved && !u.isBlocked).length;
   const blockedUsersCount = memberUsers.filter((u) => u.isBlocked).length;
 
+  const storageStats = useMemo(() => {
+    let photos = 0;
+    let videos = 0;
+    let audios = 0;
+    let texts = 0;
+    let cloudItems = 0;
+    let photoBytes = 0;
+    let videoBytes = 0;
+    let audioBytes = 0;
+    for (const p of posts) {
+      if (p.status === 'removed') continue;
+      const sz = Number(p.fileSizeBytes) || 0;
+      if (p.isCloudGallery) cloudItems += 1;
+      if (p.mediaType === 'photo') {
+        photos += 1;
+        photoBytes += sz;
+      } else if (p.mediaType === 'video') {
+        videos += 1;
+        videoBytes += sz;
+      } else if (p.mediaType === 'audio') {
+        audios += 1;
+        audioBytes += sz;
+      } else {
+        texts += 1;
+      }
+    }
+    return {
+      totalPosts: photos + videos + audios + texts,
+      photos,
+      videos,
+      audios,
+      texts,
+      cloudItems,
+      totalBytes: photoBytes + videoBytes + audioBytes,
+      photoBytes,
+      videoBytes,
+      audioBytes,
+    };
+  }, [posts]);
+
   const filteredMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
     return memberUsers.filter((u) => {
@@ -800,6 +845,59 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               >
                 {settingsDraft.allowMemberDownloads ? 'डाउनलोड चालू' : 'डाउनलोड बंद'}
               </button>
+            </div>
+          </div>
+
+          {/* Storage Usage & Media Breakdown Card */}
+          <div className="bg-white/92 dark:bg-[#171A21]/92 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-2 text-slate-900 dark:text-white">
+                  <HardDrive className="w-4 h-4 text-[#146C53]" />
+                  स्टोरेज उपयोग व मीडिया सारांश
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  सक्रिय फ़ोटो, वीडियो/रील्स, ऑडियो और क्लाउड गैलरी की कुल स्थिति।
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 text-xs font-bold tabular-nums">
+                कुल ट्रैक आकार: {formatBytes(storageStats.totalBytes)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#11141B] border border-slate-200/70 dark:border-slate-800 space-y-1">
+                <p className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-[#D95D24]" />
+                  फ़ोटो
+                </p>
+                <p className="text-lg font-bold tabular-nums">{storageStats.photos}</p>
+                <p className="text-[11px] text-slate-400 tabular-nums">{formatBytes(storageStats.photoBytes)}</p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#11141B] border border-slate-200/70 dark:border-slate-800 space-y-1">
+                <p className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5">
+                  <Video className="w-3.5 h-3.5 text-rose-500" />
+                  वीडियो / Reels
+                </p>
+                <p className="text-lg font-bold tabular-nums">{storageStats.videos}</p>
+                <p className="text-[11px] text-slate-400 tabular-nums">{formatBytes(storageStats.videoBytes)}</p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#11141B] border border-slate-200/70 dark:border-slate-800 space-y-1">
+                <p className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5">
+                  <Music className="w-3.5 h-3.5 text-amber-600" />
+                  ऑडियो / गीत
+                </p>
+                <p className="text-lg font-bold tabular-nums">{storageStats.audios}</p>
+                <p className="text-[11px] text-slate-400 tabular-nums">{formatBytes(storageStats.audioBytes)}</p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#11141B] border border-slate-200/70 dark:border-slate-800 space-y-1">
+                <p className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5">
+                  <Cloud className="w-3.5 h-3.5 text-[#146C53]" />
+                  क्लाउड आइटम
+                </p>
+                <p className="text-lg font-bold tabular-nums">{storageStats.cloudItems}</p>
+                <p className="text-[11px] text-slate-400 tabular-nums">टेक्स्ट/श्लोक: {storageStats.texts}</p>
+              </div>
             </div>
           </div>
 
