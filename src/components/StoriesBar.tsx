@@ -1,8 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch, formatRelativeTime } from '../services/api';
+import { backgroundUploadManager } from '../services/backgroundUploadManager';
+import { preloadCloudMediaHint } from '../utils/cloudMediaCache';
+import {
+  type OptimisticStoryItem,
+  mergeOptimisticAndServerStories,
+} from '../utils/storyEngine';
 import type { StoryItem, StoryReaction, StoryView, UserPublic } from '../types';
 import { ResolvedImg, ResolvedVideo } from './ResolvedMedia';
-import { Plus, X, Eye, Trash2, ChevronLeft, ChevronRight, MoreVertical, ArrowLeft, Play } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  MoreVertical,
+  Play,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface StoriesBarProps {
@@ -18,11 +36,15 @@ interface StoryGroup {
   authorId: string;
   authorName: string;
   authorAvatar: string;
-  items: StoryItem[];
+  items: OptimisticStoryItem[];
+  uploadingPct: number | null;
+  hasFailed: boolean;
+  failedJobId?: string;
 }
 
 const REACTION_EMOJIS = ['❤️', '👏', '🔥', '🌾', '😍'];
 const PHOTO_STORY_DURATION_MS = 6500;
+const RING_CIRCUMFERENCE = 2 * Math.PI * 30;
 
 export const StoriesBar: React.FC<StoriesBarProps> = ({
   stories,
@@ -32,10 +54,28 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   onStoriesUpdated,
   onRequireAuth,
 }) => {
+  const [optimisticStories, setOptimisticStories] = useState<OptimisticStoryItem[]>([]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    return backgroundUploadManager.subscribeOptimisticStories(setOptimisticStories);
+  }, []);
+
+  // Re-check 24h expiry once per minute so expired stories disappear automatically
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const visibleStories = useMemo(
+    () => mergeOptimisticAndServerStories(stories, optimisticStories, nowTick),
+    [stories, optimisticStories, nowTick]
+  );
+
   // Group stories by authorId so each user has one ring (Instagram-style)
   const storyGroups = useMemo<StoryGroup[]>(() => {
     const map = new Map<string, StoryGroup>();
-    for (const st of stories) {
+    for (const st of visibleStories) {
       const key = st.authorId || st.authorName || st.id;
       const existing = map.get(key);
       if (existing) {
@@ -46,14 +86,26 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
           authorName: st.authorName,
           authorAvatar: st.authorAvatar,
           items: [st],
+          uploadingPct: null,
+          hasFailed: false,
         });
       }
     }
-    return Array.from(map.values()).map((g) => ({
-      ...g,
-      items: [...g.items].sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0)),
-    }));
-  }, [stories]);
+    return Array.from(map.values()).map((g) => {
+      const sorted = [...g.items].sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+      const uploading = sorted.find(
+        (item) => item.uploadStatus === 'uploading' || item.uploadStatus === 'publishing'
+      );
+      const failed = sorted.find((item) => item.uploadStatus === 'failed');
+      return {
+        ...g,
+        items: sorted,
+        uploadingPct: uploading ? Math.max(4, Math.min(99, uploading.uploadPct ?? 5)) : null,
+        hasFailed: Boolean(failed),
+        failedJobId: failed?.uploadJobId,
+      };
+    });
+  }, [visibleStories]);
 
   const [activeGroupIdx, setActiveGroupIdx] = useState<number | null>(null);
   const [activeItemIdx, setActiveItemIdx] = useState<number>(0);
@@ -62,14 +114,45 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   const [reactions, setReactions] = useState<StoryReaction[]>([]);
   const [showViewersDrawer, setShowViewersDrawer] = useState(false);
   const [showStoryMenu, setShowStoryMenu] = useState(false);
-  const [confirmDeleteStory, setConfirmDeleteStory] = useState<StoryItem | null>(null);
+  const [confirmDeleteStory, setConfirmDeleteStory] = useState<OptimisticStoryItem | null>(null);
   const [deletingStory, setDeletingStory] = useState(false);
   const [reactionSent, setReactionSent] = useState('');
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const touchStartXRef = useRef<number | null>(null);
 
   const activeGroup = activeGroupIdx !== null ? storyGroups[activeGroupIdx] || null : null;
   const activeStory = activeGroup ? activeGroup.items[activeItemIdx] || null : null;
   const isPaused = showViewersDrawer || showStoryMenu || Boolean(confirmDeleteStory);
+
+  // Upcoming 1-2 stories for instant zero-black-screen preloading
+  const upcomingStories = useMemo<OptimisticStoryItem[]>(() => {
+    if (activeGroupIdx === null || !activeGroup) return [];
+    const list: OptimisticStoryItem[] = [];
+    if (activeItemIdx + 1 < activeGroup.items.length) {
+      list.push(activeGroup.items[activeItemIdx + 1]);
+    }
+    if (activeItemIdx + 2 < activeGroup.items.length) {
+      list.push(activeGroup.items[activeItemIdx + 2]);
+    } else if (activeGroupIdx + 1 < storyGroups.length) {
+      const nextGroup = storyGroups[activeGroupIdx + 1];
+      if (nextGroup.items[0]) list.push(nextGroup.items[0]);
+    }
+    return list;
+  }, [activeGroupIdx, activeGroup, activeItemIdx, storyGroups]);
+
+  // Warm up browser image/cloud cache for upcoming stories
+  useEffect(() => {
+    for (const next of upcomingStories) {
+      if (!next.mediaUrl || next.mediaUrl.startsWith('blob:')) continue;
+      if (next.mediaUrl.startsWith('hs-cloud://') || next.mediaUrl.startsWith('hs-local://')) {
+        preloadCloudMediaHint(next.mediaUrl);
+      } else if (next.mediaType === 'photo') {
+        const pre = new Image();
+        pre.decoding = 'async';
+        pre.src = next.mediaUrl;
+      }
+    }
+  }, [upcomingStories]);
 
   const closeViewer = useCallback(() => {
     setActiveGroupIdx(null);
@@ -106,7 +189,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     }
   }, [activeGroupIdx, activeGroup, activeItemIdx, storyGroups]);
 
-  // Load views & reactions when active story changes
+  // Load views & reactions when active story changes (skip for optimistic local previews)
   useEffect(() => {
     if (!activeStory) return;
     setReactionSent('');
@@ -114,7 +197,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     setShowStoryMenu(false);
     setProgressPct(0);
 
-    if (!currentProfile?.uid) {
+    if (!currentProfile?.uid || activeStory.isOptimistic) {
       setViews([]);
       setReactions([]);
       return;
@@ -132,12 +215,13 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
         setViews([]);
         setReactions([]);
       });
-  }, [activeStory?.id, currentProfile?.uid]);
+  }, [activeStory?.id, activeStory?.isOptimistic, currentProfile?.uid]);
 
   // Smooth animated progress bar for photo stories + pause support
   useEffect(() => {
     if (activeGroupIdx === null || !activeStory || isPaused) return;
     if (activeStory.mediaType === 'video') return;
+    if (activeStory.uploadStatus === 'failed') return;
 
     let elapsed = (progressPct / 100) * PHOTO_STORY_DURATION_MS;
     if (elapsed >= PHOTO_STORY_DURATION_MS) elapsed = 0;
@@ -153,7 +237,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     }, 60);
 
     return () => window.clearInterval(timer);
-  }, [activeGroupIdx, activeStory?.id, isPaused, goNext]);
+  }, [activeGroupIdx, activeStory?.id, activeStory?.uploadStatus, isPaused, goNext]);
 
   // Pause/resume video story when overlays open or close
   useEffect(() => {
@@ -179,7 +263,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
   }, [activeGroupIdx, closeViewer, goNext, goPrev]);
 
   const handleReact = async (emoji: string) => {
-    if (!activeStory) return;
+    if (!activeStory || activeStory.isOptimistic) return;
     if (!currentProfile) {
       onRequireAuth?.();
       return;
@@ -195,7 +279,12 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
     }
   };
 
-  const handleDeleteStory = async (story: StoryItem) => {
+  const handleDeleteStory = async (story: OptimisticStoryItem) => {
+    if (story.isOptimistic && story.uploadJobId) {
+      backgroundUploadManager.dismissStoryUpload(story.uploadJobId);
+      closeViewer();
+      return;
+    }
     if (!currentProfile || (!isAdmin && story.authorId !== currentProfile.uid)) return;
     try {
       await apiFetch(`/api/stories/${story.id}`, { method: 'DELETE' });
@@ -203,6 +292,22 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
       onStoriesUpdated();
     } catch {
       // Ignore
+    }
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartXRef.current = e.touches[0]?.clientX ?? null;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const startX = touchStartXRef.current;
+    touchStartXRef.current = null;
+    if (startX === null) return;
+    const endX = e.changedTouches[0]?.clientX ?? startX;
+    const delta = endX - startX;
+    if (Math.abs(delta) > 48) {
+      if (delta < 0) goNext();
+      else goPrev();
     }
   };
 
@@ -220,6 +325,7 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
           <button
             type="button"
             onClick={onAddStory}
+            data-testid="add-story-btn"
             className="flex flex-col items-center gap-1.5 shrink-0 group min-w-[72px]"
           >
             <div className="w-16 h-16 rounded-full p-0.5 border-2 border-dashed border-[#D95D24] flex items-center justify-center bg-amber-50/70 dark:bg-amber-950/30 group-hover:scale-105 transition-transform">
@@ -237,29 +343,78 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
                 ? latestStory.mediaUrl
                 : group.authorAvatar;
             const isVideoOnly = latestStory.mediaType === 'video' && !group.authorAvatar;
+            const strokeOffset =
+              group.uploadingPct !== null
+                ? RING_CIRCUMFERENCE * (1 - group.uploadingPct / 100)
+                : 0;
 
             return (
-              <button
+              <div
                 key={group.authorId || group.authorName}
-                type="button"
-                onClick={() => {
-                  setActiveGroupIdx(gIdx);
-                  setActiveItemIdx(0);
-                  setProgressPct(0);
-                }}
-                className="flex flex-col items-center gap-1.5 shrink-0 group min-w-[72px]"
+                className="flex flex-col items-center gap-1.5 shrink-0 min-w-[72px]"
               >
-                <div className="relative w-16 h-16 rounded-full p-[2.5px] bg-gradient-to-tr from-[#D95D24] via-[#E87A2B] to-[#146C53] group-hover:scale-105 transition-transform">
-                  <div className="w-full h-full rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800 border-2 border-white dark:border-[#171A21] relative flex items-center justify-center">
-                    {thumbSrc ? (
-                      <ResolvedImg
-                        src={thumbSrc}
-                        alt={group.authorName}
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveGroupIdx(gIdx);
+                    setActiveItemIdx(0);
+                    setProgressPct(0);
+                  }}
+                  className="relative w-16 h-16 rounded-full group focus:outline-none"
+                >
+                  {/* Live Animated Progress Ring during optimistic background upload */}
+                  {group.uploadingPct !== null ? (
+                    <svg className="absolute inset-0 w-16 h-16 -rotate-90" viewBox="0 0 64 64">
+                      <circle
+                        cx="32"
+                        cy="32"
+                        r="30"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="3.5"
+                        className="text-slate-200 dark:text-slate-700"
                       />
+                      <circle
+                        cx="32"
+                        cy="32"
+                        r="30"
+                        fill="none"
+                        stroke="#D95D24"
+                        strokeWidth="3.5"
+                        strokeLinecap="round"
+                        strokeDasharray={RING_CIRCUMFERENCE}
+                        strokeDashoffset={strokeOffset}
+                        className="transition-[stroke-dashoffset] duration-200"
+                      />
+                    </svg>
+                  ) : (
+                    <div
+                      className={`w-16 h-16 rounded-full p-[2.5px] group-hover:scale-105 transition-transform ${
+                        group.hasFailed
+                          ? 'bg-red-500'
+                          : 'bg-gradient-to-tr from-[#D95D24] via-[#E87A2B] to-[#146C53]'
+                      }`}
+                    />
+                  )}
+
+                  <div className="absolute inset-[3px] rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800 border-2 border-white dark:border-[#171A21] flex items-center justify-center">
+                    {thumbSrc ? (
+                      thumbSrc.startsWith('blob:') ? (
+                        <img
+                          src={thumbSrc}
+                          alt={group.authorName}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <ResolvedImg
+                          src={thumbSrc}
+                          alt={group.authorName}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      )
                     ) : isVideoOnly ? (
                       <Play className="w-5 h-5 text-[#D95D24]" />
                     ) : (
@@ -268,16 +423,39 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
                       </div>
                     )}
                   </div>
-                  {group.items.length > 1 && (
+
+                  {group.hasFailed ? (
+                    <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-red-600 border-2 border-white dark:border-[#171A21] text-white flex items-center justify-center">
+                      <AlertCircle className="w-3 h-3" />
+                    </span>
+                  ) : group.uploadingPct !== null ? (
+                    <span className="absolute -bottom-1 inset-x-0 flex justify-center">
+                      <span className="px-1.5 py-0.2 rounded-full bg-[#D95D24] text-white text-[9px] font-bold tabular-nums shadow">
+                        {group.uploadingPct}%
+                      </span>
+                    </span>
+                  ) : group.items.length > 1 ? (
                     <span className="absolute -bottom-0.5 -right-0.5 min-w-[20px] h-5 px-1 rounded-full bg-[#146C53] border-2 border-white dark:border-[#171A21] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                       {group.items.length}
                     </span>
-                  )}
-                </div>
-                <span className="text-xs text-slate-700 dark:text-slate-300 truncate max-w-[74px]">
-                  {group.authorName}
-                </span>
-              </button>
+                  ) : null}
+                </button>
+
+                {group.hasFailed && group.failedJobId ? (
+                  <button
+                    type="button"
+                    onClick={() => backgroundUploadManager.retryStoryUpload(group.failedJobId!)}
+                    className="text-[10px] font-bold text-red-600 hover:underline flex items-center gap-0.5"
+                  >
+                    <RefreshCw className="w-2.5 h-2.5" />
+                    Retry
+                  </button>
+                ) : (
+                  <span className="text-xs text-slate-700 dark:text-slate-300 truncate max-w-[74px]">
+                    {group.uploadingPct !== null ? 'अपलोड...' : group.authorName}
+                  </span>
+                )}
+              </div>
             );
           })}
 
@@ -291,12 +469,25 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
 
       {activeStory && activeGroup && activeGroupIdx !== null && (
         <div
-          className="fixed inset-0 z-50 bg-black/95 flex items-center justify-center p-2 sm:p-6"
+          className="fixed inset-0 z-50 bg-black/95 flex items-center justify-center p-0 sm:p-6"
           role="dialog"
           aria-modal="true"
           aria-label={`${activeStory.authorName} की स्टोरी`}
         >
-          <div className="relative max-w-md w-full h-[88vh] bg-slate-950 rounded-3xl overflow-hidden flex flex-col border border-slate-800 shadow-2xl">
+          {/* Hidden preload elements for next video story */}
+          <div className="sr-only" aria-hidden="true">
+            {upcomingStories.map((next) =>
+              next.mediaType === 'video' && next.mediaUrl && !next.mediaUrl.startsWith('hs-cloud://') ? (
+                <video key={`pre_${next.id}`} src={next.mediaUrl} preload="metadata" muted />
+              ) : null
+            )}
+          </div>
+
+          <div
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+            className="relative max-w-md w-full h-full sm:h-[88vh] bg-slate-950 sm:rounded-3xl overflow-hidden flex flex-col border border-slate-800 shadow-2xl"
+          >
             {/* Live Smooth Progress Bars for this user's story group */}
             <div className="p-3 pb-0 flex gap-1 z-20">
               {activeGroup.items.map((s, i) => {
@@ -343,24 +534,30 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
                 <div className="min-w-0">
                   <p className="text-sm font-semibold truncate">{activeStory.authorName}</p>
                   <p className="text-[11px] text-white/75">
-                    {formatRelativeTime(activeStory.createdAtMs)}
+                    {activeStory.uploadStatus === 'uploading' || activeStory.uploadStatus === 'publishing'
+                      ? `बैकग्राउंड में अपलोड हो रहा है (${activeStory.uploadPct ?? 0}%)`
+                      : activeStory.uploadStatus === 'failed'
+                        ? 'अपलोड असफल — नीचे Retry दबाएं'
+                        : formatRelativeTime(activeStory.createdAtMs)}
                     {activeGroup.items.length > 1 && ` · ${activeItemIdx + 1}/${activeGroup.items.length}`}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-1.5">
-                {currentProfile && (activeStory.authorId === currentProfile.uid || isAdmin) && (
-                  <button
-                    type="button"
-                    onClick={() => setShowViewersDrawer((v) => !v)}
-                    aria-label="व्यूअर देखें"
-                    className="min-h-[40px] px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-medium flex items-center gap-1"
-                  >
-                    <Eye className="w-4 h-4" />
-                    <span className="tabular-nums">{views.length}</span>
-                  </button>
-                )}
+                {currentProfile &&
+                  !activeStory.isOptimistic &&
+                  (activeStory.authorId === currentProfile.uid || isAdmin) && (
+                    <button
+                      type="button"
+                      onClick={() => setShowViewersDrawer((v) => !v)}
+                      aria-label="व्यूअर देखें"
+                      className="min-h-[40px] px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-medium flex items-center gap-1"
+                    >
+                      <Eye className="w-4 h-4" />
+                      <span className="tabular-nums">{views.length}</span>
+                    </button>
+                  )}
                 {currentProfile && (isAdmin || activeStory.authorId === currentProfile.uid) && (
                   <div className="relative">
                     <button
@@ -403,34 +600,89 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 relative flex items-center justify-center overflow-hidden">
+            <div className="flex-1 relative flex items-center justify-center overflow-hidden bg-black">
               {activeStory.mediaType === 'video' ? (
-                <ResolvedVideo
-                  ref={videoRef}
+                activeStory.mediaUrl.startsWith('blob:') ? (
+                  <video
+                    ref={videoRef}
+                    src={activeStory.mediaUrl}
+                    autoPlay
+                    playsInline
+                    controls
+                    onTimeUpdate={(e) => {
+                      const el = e.currentTarget;
+                      if (el.duration > 0) {
+                        setProgressPct(Math.min(100, (el.currentTime / el.duration) * 100));
+                      }
+                    }}
+                    onEnded={goNext}
+                    className="max-h-full max-w-full object-contain relative z-10"
+                  />
+                ) : (
+                  <ResolvedVideo
+                    ref={videoRef}
+                    src={activeStory.mediaUrl}
+                    autoPlay
+                    playsInline
+                    controls
+                    preload="auto"
+                    onTimeUpdate={(e) => {
+                      const el = e.currentTarget;
+                      if (el.duration > 0) {
+                        setProgressPct(Math.min(100, (el.currentTime / el.duration) * 100));
+                      }
+                    }}
+                    onEnded={goNext}
+                    className="max-h-full max-w-full object-contain relative z-10"
+                  />
+                )
+              ) : activeStory.mediaUrl.startsWith('blob:') ? (
+                <img
                   src={activeStory.mediaUrl}
-                  autoPlay
-                  playsInline
-                  controls
-                  onTimeUpdate={(e) => {
-                    const el = e.currentTarget;
-                    if (el.duration > 0) {
-                      setProgressPct(Math.min(100, (el.currentTime / el.duration) * 100));
-                    }
-                  }}
-                  onEnded={goNext}
-                  className="max-h-full max-w-full object-contain relative z-10"
+                  alt={activeStory.caption || activeStory.authorName}
+                  className="max-h-full max-w-full object-contain select-none"
                 />
               ) : (
                 <ResolvedImg
                   src={activeStory.mediaUrl}
                   alt={activeStory.caption || activeStory.authorName}
+                  loading="eager"
                   referrerPolicy="no-referrer"
                   className="max-h-full max-w-full object-contain select-none"
                 />
               )}
 
+              {/* Retry banner inside viewer if optimistic upload failed */}
+              {activeStory.uploadStatus === 'failed' && activeStory.uploadJobId && (
+                <div className="absolute inset-x-4 bottom-4 z-30 p-3 rounded-2xl bg-red-950/90 border border-red-600/60 text-white text-xs space-y-2 shadow-xl">
+                  <p className="font-semibold">
+                    {activeStory.uploadError || 'स्टोरी अपलोड असफल रहा। आपका प्रीव्यू सुरक्षित है।'}
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => backgroundUploadManager.retryStoryUpload(activeStory.uploadJobId!)}
+                      className="flex-1 min-h-[36px] rounded-xl bg-[#D95D24] text-white font-bold flex items-center justify-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Retry (पुनः प्रयास)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        backgroundUploadManager.dismissStoryUpload(activeStory.uploadJobId!);
+                        closeViewer();
+                      }}
+                      className="px-3 min-h-[36px] rounded-xl bg-white/15 font-semibold"
+                    >
+                      हटाएं
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Instagram-style invisible tap zones for quick photo navigation */}
-              {activeStory.mediaType !== 'video' && (
+              {activeStory.mediaType !== 'video' && activeStory.uploadStatus !== 'failed' && (
                 <>
                   <button
                     type="button"
@@ -473,20 +725,22 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
               {activeStory.caption && (
                 <p className="text-sm text-center text-white/95">{activeStory.caption}</p>
               )}
-              <div className="flex items-center justify-center gap-2">
-                {REACTION_EMOJIS.map((em) => (
-                  <button
-                    key={em}
-                    type="button"
-                    onClick={() => handleReact(em)}
-                    className={`min-h-[44px] min-w-[44px] rounded-full text-xl flex items-center justify-center transition-transform hover:scale-110 ${
-                      reactionSent === em ? 'bg-white/30 scale-110' : 'bg-white/10 hover:bg-white/20'
-                    }`}
-                  >
-                    {em}
-                  </button>
-                ))}
-              </div>
+              {!activeStory.isOptimistic && (
+                <div className="flex items-center justify-center gap-2">
+                  {REACTION_EMOJIS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => handleReact(em)}
+                      className={`min-h-[44px] min-w-[44px] rounded-full text-xl flex items-center justify-center transition-transform hover:scale-110 ${
+                        reactionSent === em ? 'bg-white/30 scale-110' : 'bg-white/10 hover:bg-white/20'
+                      }`}
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+              )}
               {reactionSent && (
                 <p className="text-center text-xs text-emerald-300">
                   आपका रिएक्शन {reactionSent} भेजा गया!

@@ -51,6 +51,7 @@ import { AuthGate } from './components/AuthGate';
 import { StoriesBar } from './components/StoriesBar';
 import { PostCard } from './components/PostCard';
 import { ComposerModal } from './components/ComposerModal';
+import { StoryCreatorModal } from './components/StoryCreatorModal';
 import { AdmissionGateBanner } from './components/AdmissionGateBanner';
 import { QrPhotoModal } from './components/QrPhotoModal';
 
@@ -1969,8 +1970,15 @@ function MainApp() {
         />
       )}
 
-      {/* Post & Story Composer Modal */}
-      {composerOpen && (
+      {/* Post & Story Composer Modals */}
+      {composerOpen && composerMode === 'story' && (
+        <StoryCreatorModal
+          profile={profile}
+          onClose={() => setComposerOpen(false)}
+          onPublished={loadAllData}
+        />
+      )}
+      {composerOpen && composerMode !== 'story' && (
         <ComposerModal
           profile={profile}
           initialMode={composerMode}

@@ -13,7 +13,8 @@ import {
   saveUploadSession,
   validateLargeUploadSize,
 } from '../utils/largeVideoUpload';
-import { FIELD_LIMITS } from '../types';
+import { FIELD_LIMITS, type UserPublic } from '../types';
+import { STORY_TTL_MS, type OptimisticStoryItem } from '../utils/storyEngine';
 
 export interface ActiveUploadJob extends UploadSessionRecord {
   speedLabel?: string;
@@ -31,13 +32,27 @@ export interface VideoPostUploadPayload {
   onPublished?: () => void;
 }
 
+export interface StoryUploadPayload {
+  blob: Blob;
+  filename: string;
+  mediaType: 'photo' | 'video';
+  caption: string;
+  author: Pick<UserPublic, 'uid' | 'displayName' | 'avatarUrl'>;
+  previewUrl: string;
+  onPublished?: () => void;
+}
+
 type Listener = (jobs: ActiveUploadJob[]) => void;
+type StoryListener = (items: OptimisticStoryItem[]) => void;
 
 class BackgroundUploadManager {
   private jobs = new Map<string, ActiveUploadJob>();
   private controllers = new Map<string, UploadTaskController>();
   private payloads = new Map<string, VideoPostUploadPayload>();
   private listeners = new Set<Listener>();
+  private optimisticStories = new Map<string, OptimisticStoryItem>();
+  private storyPayloads = new Map<string, StoryUploadPayload>();
+  private storyListeners = new Set<StoryListener>();
   private initialized = false;
 
   private ensureInit() {
@@ -361,6 +376,260 @@ class BackgroundUploadManager {
     this.jobs.delete(id);
     removeUploadSession(id);
     this.emit();
+  }
+
+  // ===== Optimistic Zero-Wait Story Uploads =====
+
+  subscribeOptimisticStories(listener: StoryListener): () => void {
+    this.storyListeners.add(listener);
+    listener(this.getOptimisticStories());
+    return () => {
+      this.storyListeners.delete(listener);
+    };
+  }
+
+  getOptimisticStories(): OptimisticStoryItem[] {
+    return Array.from(this.optimisticStories.values()).sort(
+      (a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0)
+    );
+  }
+
+  private emitStories() {
+    const snap = this.getOptimisticStories();
+    this.storyListeners.forEach((cb) => cb(snap));
+  }
+
+  enqueueStoryUpload(payload: StoryUploadPayload): { ok: true; id: string } | { ok: false; error: string } {
+    const sizeCheck = validateLargeUploadSize(
+      payload.blob.size,
+      payload.blob.type || (payload.mediaType === 'video' ? 'video/mp4' : 'image/jpeg'),
+      payload.filename
+    );
+    if (!sizeCheck.ok) {
+      return { ok: false, error: sizeCheck.error };
+    }
+
+    const id = makeId('opt_st');
+    const now = Date.now();
+    const optItem: OptimisticStoryItem = {
+      id,
+      authorId: payload.author.uid,
+      authorName: payload.author.displayName || 'संगवारी',
+      authorAvatar: payload.author.avatarUrl || '',
+      mediaType: payload.mediaType,
+      mediaUrl: payload.previewUrl,
+      caption: payload.caption.trim().slice(0, FIELD_LIMITS.storyCaptionMax),
+      createdAtMs: now,
+      expiresAtMs: now + STORY_TTL_MS,
+      isOptimistic: true,
+      uploadStatus: 'uploading',
+      uploadPct: 2,
+      uploadJobId: id,
+      isLargeVideo: payload.mediaType === 'video' && payload.blob.size > 15 * 1024 * 1024,
+    };
+
+    this.storyPayloads.set(id, payload);
+    this.optimisticStories.set(id, optItem);
+    this.emitStories();
+
+    // Also track large video stories in the docked background progress banner
+    if (optItem.isLargeVideo) {
+      this.upsertJob(
+        {
+          id,
+          fingerprint: `story::${payload.filename}::${payload.blob.size}`,
+          fileName: `स्टोरी: ${payload.filename}`,
+          mimeType: sizeCheck.normalizedMime,
+          totalBytes: payload.blob.size,
+          loadedBytes: 0,
+          percent: 2,
+          status: 'uploading',
+          speedLabel: 'बैकग्राउंड में प्रोसेस/अपलोड हो रहा है...',
+          etaLabel: '',
+          requiresFirebaseStorage: sizeCheck.requiresFirebaseStorage,
+          updatedAtMs: now,
+          canPauseResume: false,
+          canRetry: false,
+        },
+        false
+      );
+    }
+
+    void this.runStoryUpload(id);
+    return { ok: true, id };
+  }
+
+  private async runStoryUpload(id: string) {
+    const payload = this.storyPayloads.get(id);
+    const current = this.optimisticStories.get(id);
+    if (!payload || !current) return;
+
+    const startedAt = Date.now();
+    this.optimisticStories.set(id, {
+      ...current,
+      uploadStatus: 'uploading',
+      uploadPct: 4,
+      uploadError: undefined,
+    });
+    this.emitStories();
+
+    try {
+      const uploaded = await uploadPublicMediaWithProgress(
+        payload.blob,
+        payload.filename,
+        (pct, loaded, total) => {
+          const latest = this.optimisticStories.get(id);
+          if (latest) {
+            this.optimisticStories.set(id, { ...latest, uploadPct: pct, uploadStatus: 'uploading' });
+            this.emitStories();
+          }
+          if (current.isLargeVideo && this.jobs.has(id)) {
+            const job = this.jobs.get(id)!;
+            const { speedLabel, etaLabel } = formatUploadSpeedAndEta(
+              loaded,
+              total || payload.blob.size,
+              Date.now() - startedAt
+            );
+            this.upsertJob(
+              {
+                ...job,
+                loadedBytes: loaded,
+                totalBytes: total || payload.blob.size,
+                percent: pct,
+                status: 'uploading',
+                speedLabel,
+                etaLabel,
+                updatedAtMs: Date.now(),
+              },
+              false
+            );
+          }
+        },
+        'media',
+        {
+          onTaskCreated: (ctrl) => {
+            this.controllers.set(id, ctrl);
+            if (current.isLargeVideo && this.jobs.has(id)) {
+              const job = this.jobs.get(id)!;
+              this.upsertJob(
+                { ...job, canPauseResume: isFirebaseCloudMode() },
+                false
+              );
+            }
+          },
+        }
+      );
+
+      this.controllers.delete(id);
+      const latestBeforePost = this.optimisticStories.get(id);
+      if (latestBeforePost) {
+        this.optimisticStories.set(id, {
+          ...latestBeforePost,
+          uploadPct: 98,
+          uploadStatus: 'publishing',
+        });
+        this.emitStories();
+      }
+
+      await apiFetch('/api/stories', {
+        method: 'POST',
+        body: JSON.stringify({
+          mediaType: payload.mediaType,
+          mediaUrl: uploaded.url,
+          caption: payload.caption.trim().slice(0, FIELD_LIMITS.storyCaptionMax),
+        }),
+      });
+
+      if (current.isLargeVideo && this.jobs.has(id)) {
+        const job = this.jobs.get(id)!;
+        this.upsertJob(
+          {
+            ...job,
+            status: 'completed',
+            percent: 100,
+            loadedBytes: payload.blob.size,
+            speedLabel: 'स्टोरी प्रकाशित',
+            etaLabel: '',
+            canPauseResume: false,
+            canRetry: false,
+            updatedAtMs: Date.now(),
+          },
+          false
+        );
+      }
+
+      // Refresh real stories first, then drop optimistic item cleanly so there is ZERO flicker
+      payload.onPublished?.();
+      window.setTimeout(() => {
+        this.optimisticStories.delete(id);
+        this.storyPayloads.delete(id);
+        if (payload.previewUrl.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(payload.previewUrl);
+          } catch {
+            // Ignore revoke errors
+          }
+        }
+        this.emitStories();
+      }, 1200);
+    } catch (err) {
+      this.controllers.delete(id);
+      const message = err instanceof Error ? err.message : 'स्टोरी अपलोड असफल रहा।';
+      const latest = this.optimisticStories.get(id);
+      if (latest) {
+        this.optimisticStories.set(id, {
+          ...latest,
+          uploadStatus: 'failed',
+          uploadError: message,
+        });
+        this.emitStories();
+      }
+      if (current.isLargeVideo && this.jobs.has(id)) {
+        const job = this.jobs.get(id)!;
+        this.upsertJob(
+          {
+            ...job,
+            status: 'failed',
+            error: message,
+            speedLabel: '',
+            etaLabel: '',
+            canPauseResume: false,
+            canRetry: true,
+            updatedAtMs: Date.now(),
+          },
+          false
+        );
+      }
+    }
+  }
+
+  retryStoryUpload(id: string): boolean {
+    if (!this.storyPayloads.has(id)) return false;
+    void this.runStoryUpload(id);
+    return true;
+  }
+
+  dismissStoryUpload(id: string) {
+    const ctrl = this.controllers.get(id);
+    if (ctrl) {
+      ctrl.cancel();
+      this.controllers.delete(id);
+    }
+    const payload = this.storyPayloads.get(id);
+    if (payload?.previewUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(payload.previewUrl);
+      } catch {
+        // Ignore revoke errors
+      }
+    }
+    this.storyPayloads.delete(id);
+    this.optimisticStories.delete(id);
+    if (this.jobs.has(id)) {
+      this.jobs.delete(id);
+      this.emit();
+    }
+    this.emitStories();
   }
 }
 
