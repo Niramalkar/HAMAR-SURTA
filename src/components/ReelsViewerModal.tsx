@@ -55,6 +55,7 @@ import {
   pickDominantVisibleIndex,
   pickQualityHintLabel,
   resolveAdaptivePreloadMode,
+  shouldAutoPlayReel,
 } from '../utils/reelsEngine';
 import { MediaActionsMenu } from './MediaActionsMenu';
 import { ResolvedImg } from './ResolvedMedia';
@@ -91,10 +92,12 @@ interface ReelSlideItemProps {
   playbackSpeed: PlaybackSpeed;
   videoQuality: VideoQualitySetting;
   autoPlayReels: boolean;
+  userInitiatedPlay: boolean;
   networkTier: NetworkTier;
   captionsEnabled: boolean;
   showPrivacyWatermark: boolean;
   onSurfaceClick: () => void;
+  onExplicitPlay: () => void;
   onProgressUpdate: (currentTime: number, duration: number) => void;
   onReadyChange: (ready: boolean) => void;
   onBufferingChange: (buffering: boolean) => void;
@@ -115,10 +118,12 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   playbackSpeed,
   videoQuality,
   autoPlayReels,
+  userInitiatedPlay,
   networkTier,
   captionsEnabled,
   showPrivacyWatermark,
   onSurfaceClick,
+  onExplicitPlay,
   onProgressUpdate,
   onReadyChange,
   onBufferingChange,
@@ -156,29 +161,48 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     clearStallTimer();
   }, [video.id, clearStallTimer]);
 
-  // Register video element ref for active controls (seek, fullscreen fallback)
+  // Register video element ref and check already-buffered frame (avoids invisible opacity-0 trap!)
   useEffect(() => {
-    onRegisterVideoEl(video.id, videoElRef.current);
+    const el = videoElRef.current;
+    onRegisterVideoEl(video.id, el);
+    if (el && el.readyState >= 2) {
+      setHasFirstFrame(true);
+      setBuffering(false);
+    }
     return () => {
       onRegisterVideoEl(video.id, null);
     };
-  }, [video.id, activeSrc, shouldMountVideo, onRegisterVideoEl]);
+  }, [video.id, activeSrc, shouldMountVideo, retryKey, onRegisterVideoEl]);
 
-  // Strict single-active playback control
+  // Strict single-active playback control (honors manual Play even if autoPlayReels is false!)
   useEffect(() => {
     const el = videoElRef.current;
     if (!el || !shouldMountVideo || !activeSrc) return;
     el.muted = isMuted;
     el.playbackRate = playbackSpeed;
 
-    if (!isActive || isPaused || !autoPlayReels || Boolean(diagnosis) || isOffline) {
+    if (el.readyState >= 2 && !hasFirstFrame) {
+      setHasFirstFrame(true);
+      setBuffering(false);
+    }
+
+    const canPlayNow = shouldAutoPlayReel({
+      isActive,
+      isPaused,
+      autoPlayPref: autoPlayReels,
+      userInitiatedPlay,
+      isOffline,
+      hasDiagnosis: Boolean(diagnosis),
+    });
+
+    if (!canPlayNow) {
       el.pause();
       clearStallTimer();
       return;
     }
 
-    // Watchdog timer so slow/stuck metadata never spins forever without Retry UI
-    if (!hasFirstFrame) {
+    // Watchdog timer only when actively trying to load without a decoded frame yet
+    if (!hasFirstFrame && el.readyState < 2) {
       clearStallTimer();
       stallTimerRef.current = window.setTimeout(() => {
         if (!videoElRef.current || videoElRef.current.readyState < 2) {
@@ -192,18 +216,28 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             })
           );
         }
-      }, 12000);
+      }, 15000);
     }
 
-    el.play().catch(() => {
-      if (!el.muted) {
-        el.muted = true;
-        onMuteFallback();
-        el.play().catch(() => onPauseChange(true));
-      } else {
-        onPauseChange(true);
-      }
-    });
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch((err) => {
+        const name = String((err as { name?: string })?.name || '');
+        // Ignore harmless AbortError caused by fast scrolling between slides
+        if (name === 'AbortError') return;
+        if (!el.muted) {
+          el.muted = true;
+          onMuteFallback();
+          el.play().catch((retryErr) => {
+            if (String((retryErr as { name?: string })?.name || '') !== 'AbortError') {
+              onPauseChange(true);
+            }
+          });
+        } else {
+          onPauseChange(true);
+        }
+      });
+    }
 
     return () => {
       clearStallTimer();
@@ -215,6 +249,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     isOffline,
     playbackSpeed,
     autoPlayReels,
+    userInitiatedPlay,
     activeSrc,
     shouldMountVideo,
     diagnosis,
@@ -225,6 +260,21 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     onMuteFallback,
     onPauseChange,
   ]);
+
+  // Release media decoder when slide leaves the mount window or unmounts
+  useEffect(() => {
+    const el = videoElRef.current;
+    return () => {
+      clearStallTimer();
+      if (el) {
+        try {
+          el.pause();
+        } catch {
+          // Ignore unmount pause errors
+        }
+      }
+    };
+  }, [clearStallTimer]);
 
   const handleVideoError = async (e: React.SyntheticEvent<HTMLVideoElement>) => {
     clearStallTimer();
@@ -265,9 +315,15 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
   };
 
   const handleLoadedMetadata = (e: React.SyntheticEvent<HTMLVideoElement>) => {
-    e.currentTarget.playbackRate = playbackSpeed;
+    const el = e.currentTarget;
+    el.playbackRate = playbackSpeed;
+    if (el.readyState >= 2 || el.videoWidth > 0) {
+      clearStallTimer();
+      setHasFirstFrame(true);
+      setBuffering(false);
+    }
     if (isActive) {
-      onProgressUpdate(e.currentTarget.currentTime || 0, e.currentTarget.duration || 0);
+      onProgressUpdate(el.currentTime || 0, el.duration || 0);
     }
   };
 
@@ -282,9 +338,12 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
     }
   };
 
+  const showCentralPlayButton =
+    isActive && !diagnosis && !isOffline && (isPaused || (!autoPlayReels && !userInitiatedPlay));
+
   return (
     <div
-      className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden"
+      className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden touch-pan-y"
       onClick={onSurfaceClick}
     >
       {/* Subtle desktop ambient backdrop */}
@@ -296,7 +355,7 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
         />
       )}
 
-      <div className="relative w-full h-full sm:w-auto sm:h-[94dvh] sm:aspect-[9/16] sm:max-w-[460px] flex items-center justify-center bg-black sm:rounded-3xl sm:overflow-hidden sm:border sm:border-white/10 sm:shadow-2xl">
+      <div className="relative w-full h-full sm:w-auto sm:h-[94%] sm:aspect-[9/16] sm:max-w-[460px] flex items-center justify-center bg-black sm:rounded-3xl sm:overflow-hidden sm:border sm:border-white/10 sm:shadow-2xl">
         {/* Fast Thumbnail Poster Layer (visible immediately until first video frame renders) */}
         {!hasFirstFrame && (
           <div className="absolute inset-0 z-0 flex items-center justify-center bg-slate-950 pointer-events-none">
@@ -314,14 +373,34 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
           </div>
         )}
 
-        {/* Loading Spinner (only for active slot while waiting/buffering) */}
-        {isActive && (!activeSrc || buffering || !hasFirstFrame) && !diagnosis && shouldMountVideo && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/30 pointer-events-none gap-2.5">
-            <div className="w-11 h-11 rounded-full border-[3.5px] border-white/20 border-t-[#D95D24] animate-spin" />
-            <span className="text-[11px] font-medium text-white/85 drop-shadow">
-              {isOffline ? 'ऑफ़लाइन — कनेक्शन की प्रतीक्षा...' : 'वीडियो लोड हो रहा है...'}
-            </span>
-          </div>
+        {/* Loading Spinner (only when actively attempting playback & waiting/buffering) */}
+        {isActive &&
+          !showCentralPlayButton &&
+          (!activeSrc || buffering || !hasFirstFrame) &&
+          !diagnosis &&
+          shouldMountVideo && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/30 pointer-events-none gap-2.5">
+              <div className="w-11 h-11 rounded-full border-[3.5px] border-white/20 border-t-[#D95D24] animate-spin" />
+              <span className="text-[11px] font-medium text-white/85 drop-shadow">
+                {isOffline ? 'ऑफ़लाइन — कनेक्शन की प्रतीक्षा...' : 'वीडियो लोड हो रहा है...'}
+              </span>
+            </div>
+          )}
+
+        {/* Explicit Play button whenever paused or autoplay blocked/disabled */}
+        {showCentralPlayButton && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onExplicitPlay();
+            }}
+            aria-label="वीडियो चलाएं"
+            data-testid="reel-center-play-btn"
+            className="absolute z-[15] w-16 h-16 rounded-full bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/35 flex items-center justify-center text-white shadow-2xl transition-transform active:scale-95"
+          >
+            <Play className="w-8 h-8 fill-current ml-1" />
+          </button>
         )}
 
         {/* Diagnosed Error & Retry Overlay */}
@@ -372,11 +451,16 @@ const ReelSlideItem: React.FC<ReelSlideItemProps> = ({
             }}
             onError={handleVideoError}
             onTimeUpdate={(e) => {
+              if (!hasFirstFrame && e.currentTarget.currentTime > 0) {
+                clearStallTimer();
+                setHasFirstFrame(true);
+                setBuffering(false);
+              }
               if (!isActive) return;
               onProgressUpdate(e.currentTarget.currentTime || 0, e.currentTarget.duration || 0);
             }}
             className={`relative z-[1] w-full h-full object-contain transition-opacity duration-200 ${
-              hasFirstFrame ? 'opacity-100' : 'opacity-0'
+              hasFirstFrame || isPaused ? 'opacity-100' : 'opacity-0'
             }`}
           />
         )}
@@ -453,7 +537,8 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
 }) => {
   const safeInitial = Math.min(Math.max(0, initialIndex), Math.max(0, videos.length - 1));
   const [activeIndex, setActiveIndex] = useState(safeInitial);
-  const [isPaused, setIsPaused] = useState(false);
+  const [isPaused, setIsPaused] = useState(!prefs.autoPlayReels);
+  const [userInitiatedPlay, setUserInitiatedPlay] = useState(false);
   const [isMuted, setIsMuted] = useState(prefs.mutedByDefault);
   const [progress, setProgress] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -484,6 +569,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
   const slideRefs = useRef<Array<HTMLDivElement | null>>([]);
   const videoElMapRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   const visibilityMapRef = useRef<Map<number, number>>(new Map());
+  const initialScrollSettledRef = useRef(safeInitial === 0);
   const lastTapRef = useRef(0);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -545,13 +631,21 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
     };
   }, []);
 
-  // Scroll immediately to the clicked Reel when viewer opens
+  // Scroll immediately to the clicked Reel BEFORE letting IntersectionObserver mutate activeIndex
   useEffect(() => {
     const scroller = scrollerRef.current;
     const targetSlide = slideRefs.current[safeInitial];
     if (scroller && targetSlide) {
-      scroller.scrollTo({ top: targetSlide.offsetTop, behavior: 'auto' });
+      scroller.scrollTop = targetSlide.offsetTop;
+      const rafId = window.requestAnimationFrame(() => {
+        if (scrollerRef.current && slideRefs.current[safeInitial]) {
+          scrollerRef.current.scrollTop = slideRefs.current[safeInitial]!.offsetTop;
+        }
+        initialScrollSettledRef.current = true;
+      });
+      return () => window.cancelAnimationFrame(rafId);
     }
+    initialScrollSettledRef.current = true;
   }, [safeInitial]);
 
   // Real IntersectionObserver driving which single Reel is active & auto-playing
@@ -569,6 +663,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
           if (Number.isNaN(idx)) continue;
           visibilityMapRef.current.set(idx, entry.intersectionRatio);
         }
+        if (!initialScrollSettledRef.current) return;
         const ratios = Array.from(visibilityMapRef.current.entries()).map(([index, ratio]) => ({
           index,
           ratio,
@@ -601,14 +696,15 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
 
   // Reset UI state when active Reel changes (without flickering already-mounted video!)
   useEffect(() => {
-    setIsPaused(false);
+    setIsPaused(!prefs.autoPlayReels);
+    setUserInitiatedPlay(false);
     setProgress(0);
     setCurrentTime(0);
     setDuration(0);
     setDownloadRetryReady(false);
     setShowComments(false);
     setComments([]);
-  }, [currentVideo?.id]);
+  }, [currentVideo?.id, prefs.autoPlayReels]);
 
   // Track tab visibility, fullscreen changes, online/offline, and connection quality
   useEffect(() => {
@@ -807,6 +903,13 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
     }
   };
 
+  const handleExplicitPlay = useCallback(() => {
+    setUserInitiatedPlay(true);
+    setIsPaused(false);
+    setShowPlayPulse('play');
+    window.setTimeout(() => setShowPlayPulse(null), 420);
+  }, []);
+
   const handleVideoSurfaceClick = () => {
     const now = Date.now();
     if (isDoubleTapEvent(lastTapRef.current, now)) {
@@ -817,6 +920,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
     lastTapRef.current = now;
     setIsPaused((prev) => {
       const next = !prev;
+      if (!next) setUserInitiatedPlay(true);
       setShowPlayPulse(next ? 'pause' : 'play');
       window.setTimeout(() => setShowPlayPulse(null), 480);
       return next;
@@ -1053,7 +1157,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
       <div
         ref={scrollerRef}
         data-testid="reels-scroll-feed"
-        className="w-full h-[100dvh] overflow-y-scroll snap-y snap-mandatory no-scrollbar overscroll-y-contain"
+        className="flex-1 min-h-0 w-full h-full overflow-y-scroll snap-y snap-mandatory no-scrollbar overscroll-y-contain touch-pan-y"
       >
         {videos.map((vid, idx) => {
           const isActive = idx === activeIndex;
@@ -1073,7 +1177,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
               ref={(el) => {
                 slideRefs.current[idx] = el;
               }}
-              className="w-full h-[100dvh] snap-start snap-always relative shrink-0"
+              className="w-full h-full snap-start snap-always relative shrink-0"
             >
               <ReelSlideItem
                 video={vid}
@@ -1086,10 +1190,12 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
                 playbackSpeed={playbackSpeed}
                 videoQuality={prefs.videoQuality}
                 autoPlayReels={prefs.autoPlayReels}
+                userInitiatedPlay={userInitiatedPlay}
                 networkTier={networkTier}
                 captionsEnabled={prefs.captionsEnabled}
                 showPrivacyWatermark={prefs.showPrivacyWatermark}
                 onSurfaceClick={handleVideoSurfaceClick}
+                onExplicitPlay={handleExplicitPlay}
                 onProgressUpdate={(cur, dur) => {
                   setCurrentTime(cur);
                   setDuration(dur);
@@ -1114,14 +1220,14 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
 
       {/* Double-tap heart burst */}
       {heartBurst && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center pointer-events-none">
+        <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
           <Heart className="w-28 h-28 text-red-500 fill-red-500 hs-heart-burst drop-shadow-2xl" />
         </div>
       )}
 
       {/* Tap pause/play pulse */}
       {showPlayPulse && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center pointer-events-none">
+        <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
           <div className="w-16 h-16 rounded-full bg-black/55 backdrop-blur-md flex items-center justify-center border border-white/20">
             {showPlayPulse === 'pause' ? (
               <Pause className="w-7 h-7 text-white" />
@@ -1136,7 +1242,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
       {statusToast && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="fixed top-20 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-black/80 backdrop-blur-md text-xs font-semibold text-white border border-white/15 shadow-xl flex items-center gap-2.5 max-w-[90vw]"
+          className="absolute top-20 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-black/80 backdrop-blur-md text-xs font-semibold text-white border border-white/15 shadow-xl flex items-center gap-2.5 max-w-[90vw]"
         >
           <span className="truncate">{statusToast}</span>
           {downloadRetryReady && (
@@ -1153,7 +1259,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
 
       {/* Desktop Prev-Next quick buttons */}
       {videos.length > 1 && (
-        <div className="hidden sm:flex flex-col gap-2 fixed left-4 top-1/2 -translate-y-1/2 z-20">
+        <div className="hidden sm:flex flex-col gap-2 absolute left-4 top-1/2 -translate-y-1/2 z-20">
           <button
             type="button"
             disabled={activeIndex === 0}
@@ -1183,7 +1289,7 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
 
       {/* Right-Side Action Rail */}
       <div
-        className="fixed right-3 bottom-20 z-20 flex flex-col items-center gap-3.5"
+        className="absolute right-3 bottom-20 z-20 flex flex-col items-center gap-3.5"
         onClick={(e) => e.stopPropagation()}
       >
         <button
@@ -1263,13 +1369,16 @@ export const ReelsViewerModal: React.FC<ReelsViewerModalProps> = ({
 
       {/* Bottom Seekable Progress & Quick Controls Bar */}
       <div
-        className="fixed bottom-0 inset-x-0 z-20 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 bg-gradient-to-t from-black/90 to-transparent"
+        className="absolute bottom-0 inset-x-0 z-20 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 bg-gradient-to-t from-black/90 to-transparent"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="max-w-[460px] mx-auto flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setIsPaused((p) => !p)}
+            onClick={() => {
+              if (isPaused) handleExplicitPlay();
+              else setIsPaused(true);
+            }}
             aria-label={isPaused ? 'प्ले करें' : 'पॉज़ करें'}
             className="text-white shrink-0 p-1"
           >

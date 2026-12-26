@@ -86,6 +86,8 @@ const LinkMemoriesView = lazy(() =>
 );
 import { PhotoLightboxModal } from './components/PhotoLightboxModal';
 import { ReelsViewerModal } from './components/ReelsViewerModal';
+import { UploadStatusBanner } from './components/UploadStatusBanner';
+import { isReelPost } from './utils/reelsEngine';
 import { ResolvedImg } from './components/ResolvedMedia';
 import { useResolvedMediaUrl } from './hooks/useResolvedMediaUrl';
 import { resolvePlayableMediaUrl } from './utils/cloudMediaCache';
@@ -776,7 +778,7 @@ function MainApp() {
     [filteredHomePosts]
   );
   const homeVideos = useMemo(
-    () => filteredHomePosts.filter((p) => p.mediaType === 'video' && Boolean(p.mediaUrl)),
+    () => filteredHomePosts.filter((p) => isReelPost(p)),
     [filteredHomePosts]
   );
 
@@ -1995,6 +1997,9 @@ function MainApp() {
 
       {/* QR Code Photo Card Modal */}
       {qrPost && <QrPhotoModal post={qrPost} onClose={() => setQrPost(null)} />}
+
+      {/* Persistent In-Session Video Upload Progress Banner */}
+      <UploadStatusBanner />
     </div>
   );
 }

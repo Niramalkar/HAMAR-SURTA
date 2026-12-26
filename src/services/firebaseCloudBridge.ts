@@ -62,6 +62,11 @@ import {
   stripInternalMediaSignature,
 } from '../utils/accessControl';
 import {
+  normalizeVideoMimeType,
+  validateLargeUploadSize,
+  type UploadTaskController,
+} from '../utils/largeVideoUpload';
+import {
   MAX_CLOUD_CHUNKS,
   MAX_CLOUD_MEDIA_BYTES,
   formatCloudErrorMessage,
@@ -3045,11 +3050,17 @@ async function deleteCloudMediaByUrl(rawUrl: string): Promise<void> {
   }
 }
 
+export interface ResumableUploadHooks {
+  onTaskCreated?: (controller: UploadTaskController) => void;
+  onStateChange?: (state: 'running' | 'paused' | 'canceled') => void;
+}
+
 async function uploadToFirebaseStorageResumable(
   blob: Blob,
   storagePath: string,
   mimeType: string,
-  onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void
+  onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void,
+  hooks?: ResumableUploadHooks
 ): Promise<string> {
   assertBrowserOnline();
   const fileRef = storageRef(storage, storagePath);
@@ -3057,39 +3068,98 @@ async function uploadToFirebaseStorageResumable(
     contentType: mimeType || 'application/octet-stream',
     cacheControl: 'public, max-age=31536000',
   });
+
+  const isLargeFile = blob.size > MAX_CLOUD_MEDIA_BYTES;
+  const initialStallMs = isLargeFile ? 25000 : 15000;
+
   return new Promise<string>((resolve, reject) => {
     let settled = false;
-    const timeoutId = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try {
-        task.cancel();
-      } catch {
-        // Ignore cancel errors
+    let isPaused = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const clearStallTimer = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
       }
-      reject(Object.assign(new Error('Storage upload timeout'), { code: 'storage/retry-limit-exceeded' }));
-    }, 15000);
+    };
+
+    const armStallTimer = () => {
+      clearStallTimer();
+      timeoutId = setTimeout(() => {
+        if (settled || isPaused) return;
+        settled = true;
+        try {
+          task.cancel();
+        } catch {
+          // Ignore cancel errors
+        }
+        reject(
+          Object.assign(new Error('Storage upload timeout'), {
+            code: 'storage/retry-limit-exceeded',
+          })
+        );
+      }, initialStallMs);
+    };
+
+    hooks?.onTaskCreated?.({
+      pause: () => {
+        const ok = task.pause();
+        if (ok) {
+          isPaused = true;
+          clearStallTimer();
+          hooks.onStateChange?.('paused');
+        }
+        return ok;
+      },
+      resume: () => {
+        const ok = task.resume();
+        if (ok) {
+          isPaused = false;
+          hooks.onStateChange?.('running');
+        }
+        return ok;
+      },
+      cancel: () => {
+        clearStallTimer();
+        const ok = task.cancel();
+        if (ok) {
+          hooks.onStateChange?.('canceled');
+        }
+        return ok;
+      },
+    });
+
+    armStallTimer();
 
     task.on(
       'state_changed',
       (snapshot) => {
+        if (snapshot.state === 'paused') {
+          isPaused = true;
+          clearStallTimer();
+          hooks?.onStateChange?.('paused');
+        } else if (snapshot.state === 'running') {
+          isPaused = false;
+          hooks?.onStateChange?.('running');
+        }
         if (snapshot.bytesTransferred > 0) {
-          clearTimeout(timeoutId);
+          clearStallTimer();
         }
         const total = snapshot.totalBytes || blob.size || 1;
-        const pct = Math.min(99, Math.max(2, Math.round((snapshot.bytesTransferred / total) * 100)));
+        const pct = Math.min(99, Math.max(1, Math.round((snapshot.bytesTransferred / total) * 100)));
         onProgress?.(pct, snapshot.bytesTransferred, total);
       },
       (error) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timeoutId);
+        clearStallTimer();
         reject(error);
       },
       async () => {
         if (settled) return;
         settled = true;
-        clearTimeout(timeoutId);
+        clearStallTimer();
         try {
           const url = await getDownloadURL(task.snapshot.ref);
           onProgress?.(100, blob.size, blob.size);
@@ -3111,23 +3181,30 @@ async function uploadToCloudWithFallback(
     isPrivate: boolean;
     privateMediaId?: string;
     onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void;
+    onTaskCreated?: (controller: UploadTaskController) => void;
+    onStateChange?: (state: 'running' | 'paused' | 'canceled') => void;
   }
 ): Promise<{ url: string; signedUrl: string; size: number; mimeType: string; storageBackend: 'firebase_storage' | 'firestore_cloud' }> {
   assertBrowserOnline();
   const maxDim =
     options.purpose === 'avatar' ? 600 : options.purpose === 'background' ? 1440 : 1600;
+  // optimizeImageFileForUpload skips non-image blobs immediately without reading videos into RAM
   const optimized = await optimizeImageFileForUpload(file, filename, {
     maxDimension: maxDim,
     quality: 0.85,
   });
 
-  if (optimized.blob.size > MAX_CLOUD_MEDIA_BYTES) {
-    throw new Error(
-      'क्लाउड डेटाबेस अपलोड की अधिकतम सीमा 50 MB है। कृपया 50 MB से छोटी फ़ाइल चुनें या बड़ी फ़िल्म/ऑडियो के लिए पब्लिक URL लिंक जोड़ें।'
-    );
+  const normalizedMime = normalizeVideoMimeType(optimized.filename, optimized.mimeType);
+  const sizeCheck = validateLargeUploadSize(
+    optimized.blob.size,
+    normalizedMime,
+    optimized.filename
+  );
+  if (!sizeCheck.ok) {
+    throw new Error(sizeCheck.error);
   }
 
-  const ext = inferSafeExtension(optimized.filename, optimized.mimeType);
+  const ext = inferSafeExtension(optimized.filename, normalizedMime);
   const folder = options.isPrivate
     ? 'private'
     : options.purpose === 'avatar'
@@ -3137,15 +3214,21 @@ async function uploadToCloudWithFallback(
         : 'media';
   const safeName = `${makeId('f')}${ext}`;
   const storagePath = `${folder}/${ownerId}/${safeName}`;
-  const mimeType = (optimized.mimeType || 'application/octet-stream').slice(0, 100);
+  const mimeType = normalizedMime.slice(0, 100);
+  const mustUseStorage = sizeCheck.requiresFirebaseStorage;
 
-  if (!isStorageTemporarilyUnavailable()) {
+  // Large videos (>50 MB) ALWAYS attempt Firebase Storage directly (never Firestore RAM chunks)
+  if (mustUseStorage || !isStorageTemporarilyUnavailable()) {
     try {
       const downloadUrl = await uploadToFirebaseStorageResumable(
         optimized.blob,
         storagePath,
         mimeType,
-        options.onProgress
+        options.onProgress,
+        {
+          onTaskCreated: options.onTaskCreated,
+          onStateChange: options.onStateChange,
+        }
       );
       if (downloadUrl.length <= (options.purpose === 'avatar' ? 500 : 1000)) {
         return {
@@ -3156,9 +3239,24 @@ async function uploadToCloudWithFallback(
           storageBackend: 'firebase_storage',
         };
       }
+      if (mustUseStorage) {
+        throw new Error('Firebase Storage से प्राप्त डाउनलोड लिंक अत्यधिक लंबा है।');
+      }
     } catch (storageErr) {
+      const errCode = String((storageErr as { code?: string })?.code || '').toLowerCase();
+      if (errCode === 'storage/canceled') {
+        throw new Error('अपलोड रद्द कर दिया गया।');
+      }
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        throw new Error('इंटरनेट कनेक्शन बंद हो गया है। कृपया पुनः प्रयास करें।');
+        throw new Error('इंटरनेट कनेक्शन बंद हो गया है। नेटवर्क जुड़ते ही पुनः प्रयास करें।');
+      }
+      if (mustUseStorage) {
+        if (shouldFallbackFromStorageError(storageErr)) {
+          throw new Error(
+            '50 MB से बड़े वीडियो (100 MB–1 GB) के लिए Firebase Storage सक्रिय होना जरूरी है। कृपया Firebase Console → Storage → Get Started चालू करें और अपडेटेड storage.rules लागू करें।'
+          );
+        }
+        throw new Error(formatCloudErrorMessage(storageErr));
       }
       if (shouldFallbackFromStorageError(storageErr)) {
         markStorageTemporarilyUnavailable();
@@ -3168,7 +3266,7 @@ async function uploadToCloudWithFallback(
     }
   }
 
-  // Shared Firestore cloud storage fallback (synced identically across ALL devices — NEVER localStorage!)
+  // Shared Firestore cloud storage fallback strictly for <=50 MB files
   const fallbackRes = await uploadChunkedCloudMediaInternal(optimized.blob, optimized.filename, {
     purpose: options.purpose,
     isPrivate: options.isPrivate,
@@ -3296,13 +3394,16 @@ export async function firebaseCloudUploadMedia(
   file: File | Blob,
   filename: string,
   onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void,
-  purpose: 'media' | 'avatar' | 'background' = 'media'
+  purpose: 'media' | 'avatar' | 'background' = 'media',
+  hooks?: ResumableUploadHooks
 ): Promise<{ url: string; signedUrl: string; size: number }> {
   const { profile } = await requireCloudCaller();
   const res = await uploadToCloudWithFallback(file, filename, profile.uid, {
     purpose,
     isPrivate: false,
     onProgress,
+    onTaskCreated: hooks?.onTaskCreated,
+    onStateChange: hooks?.onStateChange,
   });
   return { url: res.url, signedUrl: res.signedUrl, size: res.size };
 }

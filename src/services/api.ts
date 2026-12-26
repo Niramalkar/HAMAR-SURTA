@@ -10,6 +10,7 @@ import {
   handleFirebaseCloudFetch,
   isFirebaseCloudMode,
   subscribeFirebaseCloudEvents,
+  type ResumableUploadHooks,
 } from './firebaseCloudBridge';
 import {
   isStaticHostMode,
@@ -207,7 +208,8 @@ export function uploadPublicMediaWithProgress(
   file: File | Blob,
   filename: string,
   onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void,
-  purpose: 'media' | 'avatar' = 'media'
+  purpose: 'media' | 'avatar' = 'media',
+  hooks?: ResumableUploadHooks
 ): Promise<{ url: string; signedUrl: string; size: number }> {
   return new Promise((resolve, reject) => {
     if (!inMemoryToken && !isFirebaseCloudMode()) {
@@ -215,7 +217,7 @@ export function uploadPublicMediaWithProgress(
       return;
     }
     if (isFirebaseCloudMode()) {
-      firebaseCloudUploadMedia(file, filename, onProgress, purpose)
+      firebaseCloudUploadMedia(file, filename, onProgress, purpose, hooks)
         .then(resolve)
         .catch((err) => reject(new Error(formatCloudErrorMessage(err))));
       return;
@@ -238,6 +240,16 @@ export function uploadPublicMediaWithProgress(
     xhr.setRequestHeader('Authorization', `Bearer ${inMemoryToken}`);
     xhr.timeout = 0;
 
+    hooks?.onTaskCreated?.({
+      pause: () => false,
+      resume: () => false,
+      cancel: () => {
+        xhr.abort();
+        hooks?.onStateChange?.('canceled');
+        return true;
+      },
+    });
+
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && onProgress) {
         const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
@@ -258,6 +270,7 @@ export function uploadPublicMediaWithProgress(
       }
     };
 
+    xhr.onabort = () => reject(new Error('अपलोड रद्द कर दिया गया।'));
     xhr.onerror = () => reject(new Error('नेटवर्क त्रुटि: अपलोड नहीं हो सका।'));
     xhr.send(form);
   });

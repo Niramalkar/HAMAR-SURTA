@@ -6,10 +6,12 @@ import {
   getVisibleReelWindow,
   isFirebaseStorageUrl,
   isGsUri,
+  isReelPost,
   isValidPlayableVideoUrl,
   pickDominantVisibleIndex,
   pickQualityHintLabel,
   resolveAdaptivePreloadMode,
+  shouldAutoPlayReel,
 } from './reelsEngine.ts';
 
 test('detectNetworkTier classifies slow, medium, and fast connections accurately', () => {
@@ -83,3 +85,48 @@ test('classifyVideoError diagnoses offline, 404, 403, stalled, decode, and unsup
   assert.equal(pickQualityHintLabel('auto', 'fast'), 'ऑटो (HD)');
   assert.equal(pickQualityHintLabel('480p', 'fast'), '480p डेटा सेवर');
 });
+
+test('isReelPost classifies video posts with mediaUrl and rejects photos or empty urls', () => {
+  assert.equal(isReelPost({ mediaType: 'video', mediaUrl: 'https://example.com/a.mp4' }), true);
+  assert.equal(isReelPost({ mediaType: 'video', mediaUrl: 'hs-cloud://media/cm_123.mp4' }), true);
+  assert.equal(isReelPost({ mediaType: 'video', mediaUrl: '' }), false);
+  assert.equal(isReelPost({ mediaType: 'photo', mediaUrl: 'https://example.com/a.jpg' }), false);
+  assert.equal(isReelPost(null), false);
+});
+
+test('shouldAutoPlayReel honors explicit user Play even when autoPlay preference is false', () => {
+  assert.equal(
+    shouldAutoPlayReel({
+      isActive: true,
+      isPaused: false,
+      autoPlayPref: false,
+      userInitiatedPlay: true,
+      isOffline: false,
+      hasDiagnosis: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldAutoPlayReel({
+      isActive: true,
+      isPaused: false,
+      autoPlayPref: false,
+      userInitiatedPlay: false,
+      isOffline: false,
+      hasDiagnosis: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoPlayReel({
+      isActive: false,
+      isPaused: false,
+      autoPlayPref: true,
+      userInitiatedPlay: true,
+      isOffline: false,
+      hasDiagnosis: false,
+    }),
+    false
+  );
+});
+

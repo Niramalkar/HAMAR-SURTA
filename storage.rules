@@ -12,8 +12,17 @@ service firebase.storage {
       );
     }
 
+    function isAllowedVideoSize() {
+      return request.resource != null && request.resource.size > 0 && request.resource.size <= 1024 * 1024 * 1024;
+    }
+
     function isAllowedSize() {
       return request.resource != null && request.resource.size > 0 && request.resource.size <= 50 * 1024 * 1024;
+    }
+
+    function isAllowedMediaSizeForMime() {
+      return (request.resource.contentType.matches('video/.*') && isAllowedVideoSize()) ||
+             ((request.resource.contentType.matches('image/.*') || request.resource.contentType.matches('audio/.*')) && isAllowedSize());
     }
 
     function isAllowedPublicMime() {
@@ -27,7 +36,7 @@ service firebase.storage {
       allow read: if true;
       allow create, update: if isSignedIn() &&
         (request.auth.uid == ownerId || isAdmin()) &&
-        isAllowedSize() &&
+        isAllowedMediaSizeForMime() &&
         isAllowedPublicMime();
       allow delete: if isSignedIn() && (request.auth.uid == ownerId || isAdmin());
     }
@@ -58,7 +67,7 @@ service firebase.storage {
       allow read: if isSignedIn() && (request.auth.uid == ownerId || isAdmin());
       allow create, update: if isSignedIn() &&
         (request.auth.uid == ownerId || isAdmin()) &&
-        isAllowedSize() &&
+        isAllowedMediaSizeForMime() &&
         (request.resource.contentType.matches('image/.*') ||
          request.resource.contentType.matches('video/.*'));
       allow delete: if isSignedIn() && (request.auth.uid == ownerId || isAdmin());

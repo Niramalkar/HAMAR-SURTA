@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch, formatBytes, uploadPublicMediaWithProgress } from '../services/api';
+import { backgroundUploadManager } from '../services/backgroundUploadManager';
 import { isFirebaseCloudMode } from '../services/firebaseCloudBridge';
 import { isStaticHostMode } from '../services/staticHostBridge';
 import {
@@ -234,6 +235,23 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
       }
     }
 
+    if (mediaType === 'video' && rawFile && !editedBlob) {
+      const enqueued = backgroundUploadManager.enqueueVideoPostUpload({
+        file: rawFile,
+        caption: cleanCaption.slice(0, FIELD_LIMITS.captionMax),
+        album,
+        chhattisgarhCategory: cgCategory,
+        isCloudGallery: true,
+        onPublished: onSuccess,
+      });
+      if (!enqueued.ok) {
+        setError(enqueued.error);
+        return;
+      }
+      onClose();
+      return;
+    }
+
     setSubmitting(true);
     try {
       let mediaUrl = '';
@@ -451,7 +469,9 @@ export const ComposerModal: React.FC<ComposerModalProps> = ({
 
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                   {isFirebaseCloudMode()
-                    ? 'स्थायी क्लाउड बचत: 50 MB तक के फ़ोटो, वीडियो व ऑडियो क्लाउड डेटाबेस में हमेशा के लिए सहेजे जाते हैं।'
+                    ? mediaType === 'video'
+                      ? 'स्थायी क्लाउड बचत: वीडियो बैकग्राउंड में अपलोड होते हैं (आप ऐप चलाते रह सकते हैं)। 50 MB से बड़े वीडियो (1 GB तक) के लिए Firebase Storage सक्रिय होना आवश्यक है।'
+                      : 'स्थायी क्लाउड बचत: 50 MB तक के फ़ोटो व ऑडियो क्लाउड डेटाबेस में हमेशा के लिए सहेजे जाते हैं।'
                     : isStaticHostMode()
                       ? 'लोकल ब्राउज़र बचत: अपलोड किए गए फ़ोटो/वीडियो आपके इस ब्राउज़र स्टोरेज में सुरक्षित सहेजे जाएंगे।'
                       : 'सर्वर स्टोरेज बचत: अपलोड इस सर्वर पर सुरक्षित रूप से सहेजे जाएंगे।'}

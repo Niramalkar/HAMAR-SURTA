@@ -245,3 +245,24 @@ export function pickQualityHintLabel(
   if (networkTier === 'fast') return 'ऑटो (HD)';
   return 'ऑटो';
 }
+
+export function isReelPost(
+  post: { mediaType?: string | null; mediaUrl?: string | null } | null | undefined
+): boolean {
+  return Boolean(post && post.mediaType === 'video' && post.mediaUrl && String(post.mediaUrl).trim());
+}
+
+export function shouldAutoPlayReel(input: {
+  isActive: boolean;
+  isPaused: boolean;
+  autoPlayPref: boolean;
+  userInitiatedPlay: boolean;
+  isOffline: boolean;
+  hasDiagnosis: boolean;
+}): boolean {
+  if (!input.isActive || input.isPaused || input.isOffline || input.hasDiagnosis) {
+    return false;
+  }
+  return input.autoPlayPref || input.userInitiatedPlay;
+}
+

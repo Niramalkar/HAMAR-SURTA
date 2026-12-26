@@ -1,0 +1,367 @@
+import { apiFetch, makeId, uploadPublicMediaWithProgress } from './api';
+import { isFirebaseCloudMode } from './firebaseCloudBridge';
+import {
+  type UploadSessionRecord,
+  type UploadTaskController,
+  buildUploadFingerprint,
+  extractVideoThumbnailBlob,
+  formatUploadSpeedAndEta,
+  hasDuplicateActiveSession,
+  loadUploadSessions,
+  normalizeVideoMimeType,
+  removeUploadSession,
+  saveUploadSession,
+  validateLargeUploadSize,
+} from '../utils/largeVideoUpload';
+import { FIELD_LIMITS } from '../types';
+
+export interface ActiveUploadJob extends UploadSessionRecord {
+  speedLabel?: string;
+  etaLabel?: string;
+  canPauseResume: boolean;
+  canRetry: boolean;
+}
+
+export interface VideoPostUploadPayload {
+  file: File;
+  caption: string;
+  album: string;
+  chhattisgarhCategory: string;
+  isCloudGallery: boolean;
+  onPublished?: () => void;
+}
+
+type Listener = (jobs: ActiveUploadJob[]) => void;
+
+class BackgroundUploadManager {
+  private jobs = new Map<string, ActiveUploadJob>();
+  private controllers = new Map<string, UploadTaskController>();
+  private payloads = new Map<string, VideoPostUploadPayload>();
+  private listeners = new Set<Listener>();
+  private initialized = false;
+
+  private ensureInit() {
+    if (this.initialized) return;
+    this.initialized = true;
+    // Restore only lightweight session metadata from previous tab reloads as non-running entries
+    const persisted = loadUploadSessions();
+    for (const rec of persisted) {
+      const wasActive =
+        rec.status === 'queued' ||
+        rec.status === 'uploading' ||
+        rec.status === 'paused' ||
+        rec.status === 'publishing';
+      this.jobs.set(rec.id, {
+        ...rec,
+        status: wasActive ? 'failed' : rec.status,
+        error: wasActive
+          ? 'टैब बंद या रीलोड होने के कारण अपलोड रुक गया था। कृपया वीडियो दोबारा चुनकर अपलोड करें।'
+          : rec.error,
+        canPauseResume: false,
+        canRetry: false,
+      });
+    }
+  }
+
+  subscribe(listener: Listener): () => void {
+    this.ensureInit();
+    this.listeners.add(listener);
+    listener(this.getSnapshot());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  getSnapshot(): ActiveUploadJob[] {
+    this.ensureInit();
+    return Array.from(this.jobs.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  private emit() {
+    const snap = this.getSnapshot();
+    this.listeners.forEach((cb) => cb(snap));
+  }
+
+  private upsertJob(job: ActiveUploadJob, persist = true) {
+    this.jobs.set(job.id, job);
+    if (persist) {
+      saveUploadSession({
+        id: job.id,
+        fingerprint: job.fingerprint,
+        fileName: job.fileName,
+        mimeType: job.mimeType,
+        totalBytes: job.totalBytes,
+        loadedBytes: job.loadedBytes,
+        percent: job.percent,
+        status: job.status,
+        error: job.error,
+        storagePath: job.storagePath,
+        requiresFirebaseStorage: job.requiresFirebaseStorage,
+        updatedAtMs: job.updatedAtMs,
+      });
+    }
+    this.emit();
+  }
+
+  enqueueVideoPostUpload(payload: VideoPostUploadPayload): { ok: true; id: string } | { ok: false; error: string } {
+    this.ensureInit();
+    const { file } = payload;
+    const normalizedMime = normalizeVideoMimeType(file.name, file.type);
+    const sizeCheck = validateLargeUploadSize(file.size, normalizedMime, file.name);
+    if (!sizeCheck.ok) {
+      return { ok: false, error: sizeCheck.error };
+    }
+
+    const fingerprint = buildUploadFingerprint(file);
+    if (hasDuplicateActiveSession(Array.from(this.jobs.values()), fingerprint)) {
+      return {
+        ok: false,
+        error: 'यह वीडियो पहले से अपलोड हो रहा है। कृपया प्रोग्रेस बैनर में प्रतीक्षा करें।',
+      };
+    }
+
+    const id = makeId('upl');
+    const now = Date.now();
+    const job: ActiveUploadJob = {
+      id,
+      fingerprint,
+      fileName: file.name,
+      mimeType: sizeCheck.normalizedMime,
+      totalBytes: file.size,
+      loadedBytes: 0,
+      percent: 0,
+      status: 'uploading',
+      speedLabel: 'तैयारी हो रही है...',
+      etaLabel: '',
+      requiresFirebaseStorage: sizeCheck.requiresFirebaseStorage,
+      updatedAtMs: now,
+      canPauseResume: false,
+      canRetry: false,
+    };
+
+    this.payloads.set(id, payload);
+    this.upsertJob(job);
+    void this.runJob(id);
+    return { ok: true, id };
+  }
+
+  private async runJob(id: string) {
+    const payload = this.payloads.get(id);
+    const current = this.jobs.get(id);
+    if (!payload || !current) return;
+
+    const startedAt = Date.now();
+    let canceledByUser = false;
+
+    this.upsertJob({
+      ...current,
+      status: 'uploading',
+      error: undefined,
+      speedLabel: 'अपलोड शुरू हो रहा है...',
+      etaLabel: '',
+      canRetry: false,
+      updatedAtMs: Date.now(),
+    });
+
+    try {
+      // Step 1: Upload full original video directly (never reads full file into RAM via arrayBuffer)
+      const uploaded = await uploadPublicMediaWithProgress(
+        payload.file,
+        payload.file.name,
+        (pct, loaded, total) => {
+          const latest = this.jobs.get(id);
+          if (!latest || latest.status === 'canceled') return;
+          const elapsed = Date.now() - startedAt;
+          const { speedLabel, etaLabel } = formatUploadSpeedAndEta(loaded, total, elapsed);
+          this.upsertJob(
+            {
+              ...latest,
+              loadedBytes: loaded,
+              totalBytes: total || payload.file.size,
+              percent: pct,
+              speedLabel,
+              etaLabel,
+              status: latest.status === 'paused' ? 'paused' : 'uploading',
+              updatedAtMs: Date.now(),
+            },
+            pct % 10 === 0 || pct >= 99
+          );
+        },
+        'media',
+        {
+          onTaskCreated: (controller) => {
+            this.controllers.set(id, controller);
+            const latest = this.jobs.get(id);
+            if (latest) {
+              this.upsertJob(
+                {
+                  ...latest,
+                  canPauseResume: isFirebaseCloudMode(),
+                },
+                false
+              );
+            }
+          },
+          onStateChange: (state) => {
+            const latest = this.jobs.get(id);
+            if (!latest) return;
+            if (state === 'canceled') {
+              canceledByUser = true;
+              this.upsertJob({
+                ...latest,
+                status: 'canceled',
+                speedLabel: '',
+                etaLabel: '',
+                canPauseResume: false,
+                canRetry: true,
+                updatedAtMs: Date.now(),
+              });
+            } else if (state === 'paused') {
+              this.upsertJob({
+                ...latest,
+                status: 'paused',
+                speedLabel: 'रोका गया',
+                etaLabel: '',
+                updatedAtMs: Date.now(),
+              });
+            } else if (state === 'running' && latest.status !== 'publishing') {
+              this.upsertJob({
+                ...latest,
+                status: 'uploading',
+                updatedAtMs: Date.now(),
+              });
+            }
+          },
+        }
+      );
+
+      this.controllers.delete(id);
+
+      const postStateCheck = this.jobs.get(id);
+      if (canceledByUser || postStateCheck?.status === 'canceled') {
+        return;
+      }
+
+      // Step 2: Optional lightweight poster thumbnail (non-blocking, zero full-file RAM load)
+      let coverUrl = '';
+      this.upsertJob({
+        ...(this.jobs.get(id) || current),
+        status: 'publishing',
+        percent: 99,
+        speedLabel: 'पोस्ट तैयार हो रही है...',
+        etaLabel: '',
+        canPauseResume: false,
+        updatedAtMs: Date.now(),
+      });
+
+      try {
+        const thumbBlob = await extractVideoThumbnailBlob(payload.file, 0.5, 640);
+        if (thumbBlob) {
+          const thumbRes = await uploadPublicMediaWithProgress(
+            thumbBlob,
+            `${payload.file.name.replace(/\.[^.]+$/, '')}_thumb.jpg`
+          );
+          coverUrl = thumbRes.url;
+        }
+      } catch {
+        // Optional thumbnail failure must never block publishing the video
+        coverUrl = '';
+      }
+
+      // Step 3: Safe publish order — ONLY create Firestore post AFTER video upload succeeded
+      await apiFetch('/api/posts', {
+        method: 'POST',
+        body: JSON.stringify({
+          mediaType: 'video',
+          mediaUrl: uploaded.url,
+          coverUrl,
+          caption: payload.caption.trim().slice(0, FIELD_LIMITS.captionMax),
+          album: payload.album,
+          playlist: '',
+          chhattisgarhCategory: payload.chhattisgarhCategory,
+          isCloudGallery: payload.isCloudGallery,
+          fileSizeBytes: uploaded.size || payload.file.size,
+        }),
+      });
+
+      this.upsertJob({
+        ...(this.jobs.get(id) || current),
+        status: 'completed',
+        percent: 100,
+        loadedBytes: payload.file.size,
+        speedLabel: 'प्रकाशित',
+        etaLabel: '',
+        canPauseResume: false,
+        canRetry: false,
+        updatedAtMs: Date.now(),
+      });
+      this.payloads.delete(id);
+      payload.onPublished?.();
+    } catch (err) {
+      this.controllers.delete(id);
+      const latest = this.jobs.get(id);
+      if (canceledByUser || latest?.status === 'canceled') {
+        return;
+      }
+      const message = err instanceof Error ? err.message : 'वीडियो अपलोड असफल रहा।';
+      this.upsertJob({
+        ...(latest || current),
+        status: 'failed',
+        error: message,
+        speedLabel: '',
+        etaLabel: '',
+        canPauseResume: false,
+        canRetry: this.payloads.has(id),
+        updatedAtMs: Date.now(),
+      });
+    }
+  }
+
+  pauseJob(id: string) {
+    const ctrl = this.controllers.get(id);
+    if (!ctrl) return false;
+    return ctrl.pause();
+  }
+
+  resumeJob(id: string) {
+    const ctrl = this.controllers.get(id);
+    if (!ctrl) return false;
+    return ctrl.resume();
+  }
+
+  cancelJob(id: string) {
+    const ctrl = this.controllers.get(id);
+    if (ctrl) {
+      ctrl.cancel();
+      this.controllers.delete(id);
+    }
+    const latest = this.jobs.get(id);
+    if (latest) {
+      this.upsertJob({
+        ...latest,
+        status: 'canceled',
+        speedLabel: '',
+        etaLabel: '',
+        canPauseResume: false,
+        canRetry: this.payloads.has(id),
+        updatedAtMs: Date.now(),
+      });
+    }
+  }
+
+  retryJob(id: string) {
+    if (!this.payloads.has(id)) return false;
+    void this.runJob(id);
+    return true;
+  }
+
+  dismissJob(id: string) {
+    this.controllers.delete(id);
+    this.payloads.delete(id);
+    this.jobs.delete(id);
+    removeUploadSession(id);
+    this.emit();
+  }
+}
+
+export const backgroundUploadManager = new BackgroundUploadManager();

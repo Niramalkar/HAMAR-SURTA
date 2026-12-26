@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { PostItem, UserPublic } from '../types';
 import { formatHindiDateTime } from '../services/api';
 import type { MediaPreferences } from '../utils/mediaHub';
+import { isReelPost } from '../utils/reelsEngine';
 import { PostCard } from './PostCard';
 import { ResolvedImg, ResolvedVideo } from './ResolvedMedia';
 import { MediaActionsMenu } from './MediaActionsMenu';
@@ -114,7 +115,7 @@ export const VideoSectionView: React.FC<VideoSectionViewProps> = ({
   const [activeReelIndex, setActiveReelIndex] = useState<number | null>(null);
   const [toastMsg, setToastMsg] = useState('');
 
-  const allVideos = useMemo(() => posts.filter((p) => p.mediaType === 'video'), [posts]);
+  const allVideos = useMemo(() => posts.filter((p) => isReelPost(p)), [posts]);
 
   const categories = useMemo(() => {
     const set = new Set<string>(['सभी']);
