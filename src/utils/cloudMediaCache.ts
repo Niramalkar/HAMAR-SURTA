@@ -1,7 +1,11 @@
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
-import { db } from '../firebase';
+import { getDownloadURL, ref as storageRef } from 'firebase/storage';
+import { db, storage } from '../firebase';
 import { resolveAssetUrl } from './accessControl';
 import { parseVirtualMediaRef, reassembleBase64Chunks } from './cloudMedia';
+import { isFirebaseStorageUrl, isGsUri } from './reelsEngine';
+
+const MAX_CACHED_OBJECT_URLS = 10;
 
 const LOCAL_IDB_NAME = 'hamar_surta_local_media_v1';
 const LOCAL_IDB_STORE = 'media_blobs';
@@ -17,7 +21,30 @@ interface StoredLocalBlobRecord {
 }
 
 const resolvedObjectUrlCache = new Map<string, string>();
+const resolvedStorageUrlCache = new Map<string, string>();
 const inFlightResolutions = new Map<string, Promise<string>>();
+
+function setCachedObjectUrl(key: string, objectUrl: string): void {
+  if (resolvedObjectUrlCache.has(key)) {
+    resolvedObjectUrlCache.delete(key);
+  }
+  resolvedObjectUrlCache.set(key, objectUrl);
+
+  // Evict oldest unused blob URLs to protect mobile RAM during long Reels scrolling
+  while (resolvedObjectUrlCache.size > MAX_CACHED_OBJECT_URLS) {
+    const oldestKey = resolvedObjectUrlCache.keys().next().value;
+    if (!oldestKey || oldestKey === key) break;
+    const oldestUrl = resolvedObjectUrlCache.get(oldestKey);
+    resolvedObjectUrlCache.delete(oldestKey);
+    if (oldestUrl && oldestUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(oldestUrl);
+      } catch {
+        // Ignore revoke errors
+      }
+    }
+  }
+}
 
 function openLocalMediaDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -190,8 +217,60 @@ export async function fetchCloudMediaBlob(mediaId: string): Promise<Blob | null>
 
 export function peekCachedMediaUrl(rawUrl: string): string | null {
   if (!rawUrl) return '';
+  if (isGsUri(rawUrl)) {
+    return resolvedStorageUrlCache.get(rawUrl.trim()) || null;
+  }
   if (!parseVirtualMediaRef(rawUrl)) return resolveAssetUrl(rawUrl);
-  return resolvedObjectUrlCache.get(rawUrl) || null;
+  const cached = resolvedObjectUrlCache.get(rawUrl);
+  if (cached) {
+    // Refresh LRU position
+    resolvedObjectUrlCache.delete(rawUrl);
+    resolvedObjectUrlCache.set(rawUrl, cached);
+    return cached;
+  }
+  return null;
+}
+
+export async function refreshFirebaseStorageUrl(rawUrl: string): Promise<string> {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (!isFirebaseStorageUrl(trimmed)) return resolveAssetUrl(trimmed);
+  try {
+    const fresh = await getDownloadURL(storageRef(storage, trimmed));
+    if (fresh) {
+      resolvedStorageUrlCache.set(trimmed, fresh);
+      return fresh;
+    }
+  } catch {
+    // Caller handles fallback error diagnosis
+  }
+  return isGsUri(trimmed) ? '' : trimmed;
+}
+
+export async function diagnoseVideoUrlError(
+  rawUrl: string | undefined | null
+): Promise<number | null> {
+  if (!rawUrl || typeof fetch === 'undefined') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.startsWith('blob:') || trimmed.startsWith('data:')) return null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4500);
+    try {
+      const resp = await fetch(trimmed, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-1' },
+        signal: controller.signal,
+      });
+      return resp.status;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
 }
 
 export async function resolveMediaBlob(rawUrl: string): Promise<Blob | null> {
@@ -207,11 +286,32 @@ export async function resolvePlayableMediaUrl(rawUrl: string): Promise<string> {
   const normalized = resolveAssetUrl(rawUrl);
   if (!normalized) return '';
 
+  // Convert gs:// Firebase Storage URIs into playable HTTPS download URLs
+  if (isGsUri(normalized)) {
+    const cachedGs = resolvedStorageUrlCache.get(normalized);
+    if (cachedGs) return cachedGs;
+    const existingGsPromise = inFlightResolutions.get(normalized);
+    if (existingGsPromise) return existingGsPromise;
+    const gsJob = (async () => {
+      try {
+        return await refreshFirebaseStorageUrl(normalized);
+      } finally {
+        inFlightResolutions.delete(normalized);
+      }
+    })();
+    inFlightResolutions.set(normalized, gsJob);
+    return gsJob;
+  }
+
   const ref = parseVirtualMediaRef(normalized);
   if (!ref) return normalized;
 
   const cached = resolvedObjectUrlCache.get(normalized);
-  if (cached) return cached;
+  if (cached) {
+    resolvedObjectUrlCache.delete(normalized);
+    resolvedObjectUrlCache.set(normalized, cached);
+    return cached;
+  }
 
   const existingPromise = inFlightResolutions.get(normalized);
   if (existingPromise) return existingPromise;
@@ -221,7 +321,7 @@ export async function resolvePlayableMediaUrl(rawUrl: string): Promise<string> {
       const blob = await resolveMediaBlob(normalized);
       if (!blob || blob.size <= 0) return '';
       const objectUrl = URL.createObjectURL(blob);
-      resolvedObjectUrlCache.set(normalized, objectUrl);
+      setCachedObjectUrl(normalized, objectUrl);
       return objectUrl;
     } finally {
       inFlightResolutions.delete(normalized);
@@ -230,4 +330,13 @@ export async function resolvePlayableMediaUrl(rawUrl: string): Promise<string> {
 
   inFlightResolutions.set(normalized, job);
   return job;
+}
+
+export function preloadCloudMediaHint(rawUrl: string | undefined | null): void {
+  if (!rawUrl) return;
+  const normalized = resolveAssetUrl(rawUrl);
+  if (!normalized) return;
+  if (!isGsUri(normalized) && !parseVirtualMediaRef(normalized)) return;
+  if (peekCachedMediaUrl(normalized)) return;
+  void resolvePlayableMediaUrl(normalized).catch(() => {});
 }

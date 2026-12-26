@@ -661,7 +661,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-white dark:bg-[#11141B] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/80 active:scale-[0.99] transition-all disabled:opacity-60"
                   >
                     <GoogleMark />
-                    <span>
+                    <span className="bg-[#000000]">
                       {googleLoading
                         ? 'Google से जुड़ रहा है...'
                         : isAdminView
