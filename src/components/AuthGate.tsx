@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { BrandLogo } from './BrandLogo';
 import {
   checkEmailVerificationCloud,
+  checkUsernameAvailabilityCloud,
   clearPendingLinkCredential,
   clearPendingSignupAvatar,
+  consumeLastRedirectError,
   getFirebaseAuthorizedDomainsConsoleUrl,
   getFirebaseSignInProvidersConsoleUrl,
   getPendingLinkEmail,
@@ -21,8 +23,11 @@ import {
   formatFirebaseAuthError,
   getPasswordStrength,
   getVisibleSignupSteps,
-  isEmailIdentifier,
+  normalizeUsernameInput,
+  parseLoginIdentifier,
+  suggestUsernameFromSeed,
   validateSignupStep,
+  validateUsernameFormat,
   type SignupMethod,
   type SignupStepNumber,
 } from '../utils/authHelpers';
@@ -34,6 +39,7 @@ import {
   type UserPublic,
 } from '../types';
 import {
+  AtSign,
   Lock,
   User as UserIcon,
   Phone,
@@ -53,6 +59,9 @@ import {
   Cloud,
   Music,
   Sparkles,
+  Loader2,
+  XCircle,
+  Info,
 } from 'lucide-react';
 
 interface AuthGateProps {
@@ -65,7 +74,14 @@ interface AuthGateProps {
 type AuthView = 'login' | 'admin' | 'signup' | 'reset';
 
 const GoogleMark: React.FC = () => (
-  <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+  <svg
+    className="w-5 h-5 shrink-0 block"
+    viewBox="0 0 24 24"
+    width="20"
+    height="20"
+    aria-hidden="true"
+    focusable="false"
+  >
     <path
       fill="#4285F4"
       d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
@@ -95,21 +111,25 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [resetReturnView, setResetReturnView] = useState<'login' | 'admin'>('login');
 
   // Shared Firebase Auth fields
+  const [loginIdentifier, setLoginIdentifier] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Step-by-step Registration state
+  // 5-Step Registration state
   const [signupStep, setSignupStep] = useState<SignupStepNumber>(1);
   const [signupMethod, setSignupMethod] = useState<SignupMethod | null>(null);
   const [googleSignupUser, setGoogleSignupUser] = useState<UserPublic | null>(null);
   const [displayName, setDisplayName] = useState('');
+  const [username, setUsername] = useState('');
+  const [usernameCheckState, setUsernameCheckState] = useState<
+    'idle' | 'checking' | 'available' | 'taken' | 'invalid' | 'rules_pending'
+  >('idle');
+  const [usernameCheckMessage, setUsernameCheckMessage] = useState('');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('रायपुर');
-  const [reason, setReason] = useState(
-    'छत्तीसगढ़ी संस्कृति, श्लोक व पारिवारिक यादें साझा करने हेतु अनुरोध।'
-  );
+  const [bio, setBio] = useState('');
   const [isArtist, setIsArtist] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
@@ -133,6 +153,73 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setProviderDisabled(false);
   };
 
+  // Surface any Google OAuth redirect error captured during app boot
+  useEffect(() => {
+    const redirectErr = consumeLastRedirectError();
+    if (redirectErr) {
+      const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+      const formatted = formatFirebaseAuthError(redirectErr, currentHost);
+      setError(formatted.message);
+      setUnauthorizedDomain(formatted.isUnauthorizedDomain ? currentHost || 'this-domain' : '');
+      setProviderDisabled(formatted.isProviderDisabled);
+    }
+  }, []);
+
+  // Debounced real-time Username availability check on Step 3
+  useEffect(() => {
+    if (view !== 'signup' || signupStep !== 3) return;
+    const raw = username.trim();
+    if (!raw) {
+      setUsernameCheckState('idle');
+      setUsernameCheckMessage('');
+      return;
+    }
+    const formatCheck = validateUsernameFormat(raw);
+    if (!formatCheck.ok) {
+      setUsernameCheckState('invalid');
+      setUsernameCheckMessage(formatCheck.error);
+      return;
+    }
+    let cancelled = false;
+    setUsernameCheckState('checking');
+    setUsernameCheckMessage('उपलब्धता जांची जा रही है...');
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await checkUsernameAvailabilityCloud(
+          formatCheck.normalized,
+          googleSignupUser?.uid
+        );
+        if (cancelled) return;
+        if (res.reason === 'taken') {
+          setUsernameCheckState('taken');
+          setUsernameCheckMessage(
+            res.error || 'यह Username पहले से लिया जा चुका है। कृपया कोई दूसरा चुनें।'
+          );
+        } else if (res.reason === 'rules_pending') {
+          setUsernameCheckState('rules_pending');
+          setUsernameCheckMessage(
+            'फॉर्मेट सही है। Firebase Firestore Rules अपडेट होने के बाद ग्लोबल Username लॉगिन चालू होगा।'
+          );
+        } else if (res.available) {
+          setUsernameCheckState('available');
+          setUsernameCheckMessage(`@${res.normalized} उपलब्ध है!`);
+        } else {
+          setUsernameCheckState('invalid');
+          setUsernameCheckMessage(res.error || 'कृपया सही Username दर्ज करें।');
+        }
+      } catch {
+        if (!cancelled) {
+          setUsernameCheckState('idle');
+          setUsernameCheckMessage('');
+        }
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [username, view, signupStep, googleSignupUser?.uid]);
+
   const resetSignupWizard = async (shouldSignOutPendingGoogle = false) => {
     if (shouldSignOutPendingGoogle && googleSignupUser && !completedUser) {
       await signOutFirebaseCloud();
@@ -141,7 +228,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setSignupMethod(null);
     setGoogleSignupUser(null);
     setCompletedUser(null);
+    setUsername('');
+    setUsernameCheckState('idle');
+    setUsernameCheckMessage('');
     setConfirmPassword('');
+    setBio('');
     setTermsAccepted(false);
   };
 
@@ -162,6 +253,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setSignupMethod(null);
       setCompletedUser(null);
       setGoogleSignupUser(null);
+      setUsername('');
+      setUsernameCheckState('idle');
+      setUsernameCheckMessage('');
+      setConfirmPassword('');
       setTermsAccepted(false);
       setPendingVerifyEmail('');
     }
@@ -171,6 +266,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const applyFirebaseError = (err: unknown, fallbackEmail = '') => {
     const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
     const formatted = formatFirebaseAuthError(err, currentHost);
+    if (formatted.isRedirectInfo) {
+      setNotice(formatted.message);
+      setError('');
+      return;
+    }
     setError(formatted.message);
     setUnauthorizedDomain(formatted.isUnauthorizedDomain ? currentHost || 'this-domain' : '');
     setProviderDisabled(formatted.isProviderDisabled);
@@ -179,7 +279,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
     if (formatted.needsAccountLink) {
       const conflictEmail = getPendingLinkEmail();
-      if (conflictEmail) setEmail(conflictEmail);
+      if (conflictEmail) {
+        setLoginIdentifier(conflictEmail);
+        setEmail(conflictEmail);
+      }
       setView('login');
     }
   };
@@ -234,13 +337,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   };
 
-  // --- Shared Email/Password Login (User Login & Admin Login) ---
+  // --- Shared Username OR Gmail + Password Login (User Login & Admin Login) ---
   const handleLoginSubmit = async (e: React.FormEvent, fromAdminEntry: boolean) => {
     e.preventDefault();
     clearFeedback();
-    const cleanEmail = email.trim().toLowerCase();
-    if (!isEmailIdentifier(cleanEmail)) {
-      setError('कृपया सही ईमेल पता दर्ज करें (उदा. name@gmail.com)।');
+    const parsed = parseLoginIdentifier(loginIdentifier);
+    if (parsed.kind === 'invalid') {
+      setError(parsed.error);
       return;
     }
     if (password.length < 6) {
@@ -250,7 +353,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
     setLoading(true);
     try {
-      const user = await signInWithEmailCloud(cleanEmail, password);
+      const user = await signInWithEmailCloud(loginIdentifier, password);
       if (fromAdminEntry && user.role !== 'admitter') {
         await signOutFirebaseCloud();
         setError(
@@ -261,27 +364,43 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setPendingVerifyEmail('');
       onAuthenticated(user, { fromAdminEntry });
     } catch (err) {
-      applyFirebaseError(err, cleanEmail);
+      applyFirebaseError(err, parsed.kind === 'email' ? parsed.value : '');
     } finally {
       setLoading(false);
     }
   };
 
-  // --- Step-by-Step Registration Handlers ---
+  // --- 5-Step Registration Handlers ---
   const visibleSteps = getVisibleSignupSteps(signupMethod);
   const currentStepIdx = Math.max(0, visibleSteps.indexOf(signupStep));
   const totalWizardSteps = visibleSteps.length;
   const passwordStrength = getPasswordStrength(password);
 
-  const handleSignupNextStep = (targetMethod?: SignupMethod) => {
+  const ensureSuggestedUsername = (nameSeed: string, emailSeed = '') => {
+    if (!username.trim()) {
+      setUsername(suggestUsernameFromSeed(nameSeed, emailSeed));
+    }
+  };
+
+  const handleSignupNextStep = async (targetMethod?: SignupMethod) => {
     clearFeedback();
     const effectiveMethod = targetMethod || signupMethod;
+    const isUsernameAvailable =
+      usernameCheckState === 'taken'
+        ? false
+        : usernameCheckState === 'available' || usernameCheckState === 'rules_pending'
+          ? true
+          : null;
+
     const validation = validateSignupStep(signupStep, effectiveMethod, {
       displayName,
       email,
+      username,
+      usernameAvailable: isUsernameAvailable,
       password,
       confirmPassword,
       phone,
+      bio,
       termsAccepted,
     });
     if (!validation.ok) {
@@ -295,11 +414,30 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
     if (signupStep === 2) {
       setSignupMethod('email');
+      ensureSuggestedUsername(displayName, email);
       setSignupStep(3);
       return;
     }
     if (signupStep === 3) {
-      setSignupStep(4);
+      // Perform final authoritative availability check before advancing
+      setLoading(true);
+      try {
+        const res = await checkUsernameAvailabilityCloud(username, googleSignupUser?.uid);
+        if (!res.available) {
+          setUsernameCheckState(res.reason === 'taken' ? 'taken' : 'invalid');
+          setUsernameCheckMessage(res.error || 'यह Username उपलब्ध नहीं है।');
+          setError(res.error || 'यह Username उपलब्ध नहीं है।');
+          return;
+        }
+        setUsername(res.normalized);
+        setUsernameCheckState(res.reason === 'rules_pending' ? 'rules_pending' : 'available');
+        // Google users skip Step 4 (Password) automatically!
+        setSignupStep(effectiveMethod === 'google' ? 5 : 4);
+      } catch (err) {
+        applyFirebaseError(err);
+      } finally {
+        setLoading(false);
+      }
       return;
     }
     if (signupStep === 4) {
@@ -314,8 +452,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setView('login');
       return;
     }
-    if (signupStep === 4 && signupMethod === 'google') {
-      setSignupStep(2);
+    if (signupStep === 5 && signupMethod === 'google') {
+      setSignupStep(3);
       return;
     }
     setSignupStep((s) => Math.max(1, s - 1) as SignupStepNumber);
@@ -331,18 +469,24 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     try {
       const { user, isNewUser } = await signInWithGoogleForSignup(displayName.trim());
       if (!isNewUser) {
-        // Existing account detected — log directly in without duplicate registration!
+        // Existing Google account detected — log right in with zero duplicate accounts!
         onAuthenticated(user, { fromAdminEntry: false });
         return;
       }
       setGoogleSignupUser(user);
       setSignupMethod('google');
       setEmail(user.mobile || '');
-      if (user.displayName && !displayName.trim()) {
+      const seedName = displayName.trim() || user.displayName || '';
+      if (!displayName.trim() && user.displayName) {
         setDisplayName(user.displayName);
       }
-      setNotice('Google अकाउंट जुड़ गया! अब आप वैकल्पिक विवरण जोड़कर तुरंत आगे बढ़ सकते हैं।');
-      setSignupStep(4); // Skip Step 3 (Password) automatically for Google!
+      setUsername(
+        user.username && user.username.length >= 3
+          ? normalizeUsernameInput(user.username)
+          : suggestUsernameFromSeed(seedName, user.mobile || '')
+      );
+      setNotice('Google अकाउंट जुड़ गया! अब अपना यूनीक Username चुनें — अलग पासवर्ड की जरूरत नहीं है।');
+      setSignupStep(3);
     } catch (err) {
       applyFirebaseError(err);
     } finally {
@@ -356,9 +500,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     const validation = validateSignupStep(5, signupMethod, {
       displayName,
       email,
+      username,
+      usernameAvailable: usernameCheckState === 'taken' ? false : true,
       password,
       confirmPassword,
       phone,
+      bio,
       termsAccepted,
     });
     if (!validation.ok) {
@@ -371,38 +518,43 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       return;
     }
 
+    const cleanUsername = normalizeUsernameInput(username);
     setLoading(true);
     try {
       if (signupMethod === 'google' && googleSignupUser) {
         const updatedUser = await updateOnboardingProfileCloud({
           displayName: displayName.trim(),
+          username: cleanUsername,
+          bio: bio.trim(),
           phone: phone.trim(),
           city: city.trim() || 'छत्तीसगढ़',
           isArtist,
-          reason: reason.trim(),
+          reason: bio.trim() || 'Google क्लाउड अकाउंट द्वारा नया सदस्य एडमिशन अनुरोध।',
           avatarFile,
         });
         setCompletedUser(updatedUser);
         setSignupStep(6);
-        setNotice('बधाई हो! आपका हमर सुरता खाता सफलतापूर्वक तैयार हो गया है।');
+        setNotice('बधाई हो! आपका हमर सुरता अकाउंट तैयार हो गया है।');
         return;
       }
 
       const cleanEmail = email.trim().toLowerCase();
       const res = await registerWithEmailCloud({
         displayName: displayName.trim(),
+        username: cleanUsername,
         email: cleanEmail,
         password,
         phone: phone.trim(),
         city: city.trim() || 'छत्तीसगढ़',
+        bio: bio.trim(),
         isArtist,
-        reason: reason.trim(),
+        reason: bio.trim() || 'Firebase क्लाउड अकाउंट द्वारा नया सदस्य एडमिशन अनुरोध।',
         avatarFile,
       });
       setPendingVerifyEmail(res.email);
       setSignupStep(6);
       setNotice(
-        `खाता बन गया! ${res.email} पर सत्यापन (Verification) लिंक भेजा गया है। ईमेल लिंक पर क्लिक करके नीचे दबाएं।`
+        `अकाउंट बन गया! ${res.email} पर सत्यापन (Verification) लिंक भेजा गया है। Spam / Promotions फ़ोल्डर भी जांच लें।`
       );
     } catch (err) {
       applyFirebaseError(err, email.trim().toLowerCase());
@@ -414,16 +566,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const handleResetSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     clearFeedback();
-    const cleanEmail = email.trim().toLowerCase();
-    if (!isEmailIdentifier(cleanEmail)) {
-      setError('कृपया अपना पंजीकृत ईमेल पता दर्ज करें।');
+    const parsed = parseLoginIdentifier(loginIdentifier);
+    if (parsed.kind === 'invalid') {
+      setError(parsed.error);
       return;
     }
     setLoading(true);
     try {
-      await sendPasswordResetCloud(cleanEmail);
+      const { sentToLabel } = await sendPasswordResetCloud(loginIdentifier);
       setNotice(
-        `${cleanEmail} पर पासवर्ड रीसेट लिंक भेज दिया गया है। ईमेल (या Spam फ़ोल्डर) देखकर नया पासवर्ड सेट करें।`
+        `${sentToLabel} पर Password Reset Link भेज दिया गया है (यह OTP नहीं, सुरक्षित ईमेल लिंक है)। कृपया इनबॉक्स, Spam और Promotions फ़ोल्डर जांचें।`
       );
     } catch (err) {
       applyFirebaseError(err);
@@ -437,7 +589,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setLoading(true);
     try {
       await resendVerificationEmailCloud();
-      setNotice('सत्यापन ईमेल दोबारा भेज दिया गया है। कृपया इनबॉक्स या Spam फ़ोल्डर जांचें।');
+      setNotice('सत्यापन ईमेल दोबारा भेज दिया गया है। कृपया इनबॉक्स, Spam और Promotions फ़ोल्डर जांचें।');
     } catch (err) {
       applyFirebaseError(err, pendingVerifyEmail);
     } finally {
@@ -532,7 +684,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 {appSettings.welcomeTitle}
               </h1>
               <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-md">
-                {appSettings.appTagline} — मोबाइल, कंप्यूटर और हर लिंक पर एक ही Firebase खाते से अपनी फ़ोटो, वीडियो, लोकगीत और यादें साझा करें।
+                {appSettings.appTagline} — Username, Gmail या Google से एक ही Firebase खाते में जुड़ें और अपनी फ़ोटो, रील्स, लोकगीत व यादें हर डिवाइस पर संजोएं।
               </p>
             </div>
 
@@ -579,8 +731,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </div>
           </section>
 
-          {/* SINGLE UNIFIED AUTH CARD */}
-          <section className="lg:col-span-6 w-full max-w-[430px] mx-auto">
+          {/* UNIFIED AUTH CARD */}
+          <section className="lg:col-span-6 w-full max-w-[436px] mx-auto">
             <div className="bg-white/95 dark:bg-[#171A21]/95 backdrop-blur-xl border border-slate-200/90 dark:border-slate-800 rounded-3xl px-6 py-7 sm:px-8 sm:py-8 shadow-xl space-y-5">
               {/* App Logo & View Title */}
               <div className="flex flex-col items-center text-center space-y-2">
@@ -590,7 +742,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       <ShieldCheck className="w-6 h-6" />
                     </div>
                     <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                      एडमिटर लॉगिन
+                      एडमिटर (Admin) लॉगिन
                     </h2>
                   </div>
                 ) : (
@@ -606,23 +758,23 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         ? signupStep === 6
                           ? 'आपका स्वागत है!'
                           : 'नया हमर सुरता अकाउंट बनाएं'
-                        : 'अपने खाते का पासवर्ड रीसेट करें'}
+                        : 'पासवर्ड रीसेट लिंक प्राप्त करें'}
                 </p>
               </div>
 
-              {/* Step-by-Step Progress Bar (visible on Signup Steps 1-5) */}
+              {/* 5-Step Progress Indicator (Signup Steps 1-5) */}
               {view === 'signup' && signupStep <= 5 && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                     <span>
-                      चरण {currentStepIdx + 1} / {totalWizardSteps}
+                      STEP {currentStepIdx + 1} / {totalWizardSteps}
                     </span>
                     <span className="text-[#146C53] dark:text-emerald-400">
-                      {signupStep === 1 && 'आपका नाम'}
-                      {signupStep === 2 && 'Email या Google'}
-                      {signupStep === 3 && 'पासवर्ड बनाएं'}
-                      {signupStep === 4 && 'वैकल्पिक विवरण'}
-                      {signupStep === 5 && 'नियम एवं शर्तें'}
+                      {signupStep === 1 && 'पूरा नाम'}
+                      {signupStep === 2 && 'Login Method'}
+                      {signupStep === 3 && 'Unique Username'}
+                      {signupStep === 4 && 'पासवर्ड'}
+                      {signupStep === 5 && 'प्रोफ़ाइल सेटअप'}
                     </span>
                   </div>
                   <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -651,22 +803,22 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 </div>
               )}
 
-              {/* VIEW 1: PRIMARY LOGIN & DEDICATED ADMIN LOGIN */}
+              {/* VIEW 1: NORMAL USER LOGIN & DEDICATED ADMIN LOGIN */}
               {(view === 'login' || view === 'admin') && (
-                <div className="space-y-5">
+                <div className="space-y-4">
                   <button
                     type="button"
                     onClick={() => handleGoogleSignIn(isAdminView)}
                     disabled={isBusy}
-                    className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-white dark:bg-[#11141B] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/80 active:scale-[0.99] transition-all disabled:opacity-60"
+                    className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-white dark:bg-[#11141B] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/80 active:scale-[0.99] transition-all disabled:opacity-60 shadow-sm"
                   >
                     <GoogleMark />
-                    <span className="bg-[#000000]">
+                    <span>
                       {googleLoading
                         ? 'Google से जुड़ रहा है...'
                         : isAdminView
                           ? 'Google से एडमिटर लॉगिन'
-                          : 'Google से जारी रखें'}
+                          : 'Continue with Google'}
                     </span>
                   </button>
 
@@ -681,13 +833,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     className="space-y-3.5"
                   >
                     <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                      <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                       <input
-                        type="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder={isAdminView ? 'एडमिटर ईमेल पता' : 'ईमेल पता'}
-                        autoComplete="email"
+                        type="text"
+                        value={loginIdentifier}
+                        onChange={(e) => setLoginIdentifier(e.target.value)}
+                        placeholder={
+                          isAdminView
+                            ? 'Admin Gmail या Username'
+                            : 'Username या Gmail पता'
+                        }
+                        autoComplete="username"
+                        autoCapitalize="none"
+                        spellCheck={false}
                         required
                         className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
                       />
@@ -709,13 +867,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         {showPasswordToggleButton}
                       </div>
 
-                      <div className="flex justify-end">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {isAdminView ? 'अधिकृत एडमिटर केवल' : 'उदा. tarun123 या name@gmail.com'}
+                        </span>
                         <button
                           type="button"
                           onClick={() => switchView('reset')}
-                          className="text-xs font-medium text-[#146C53] dark:text-emerald-400 hover:underline py-1"
+                          className="font-medium text-[#146C53] dark:text-emerald-400 hover:underline py-1 shrink-0"
                         >
-                          पासवर्ड भूल गए?
+                          {isAdminView ? 'Admin पासवर्ड रीसेट?' : 'पासवर्ड भूल गए?'}
                         </button>
                       </div>
                     </div>
@@ -739,7 +900,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
                   {/* Footer Actions */}
                   {isAdminView ? (
-                    <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 text-center">
+                    <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-2 text-center">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        सुरक्षा: सामान्य यूज़र अकाउंट एडमिटर पैनल नहीं खोल सकते।
+                      </p>
                       <button
                         type="button"
                         onClick={() => switchView('login')}
@@ -769,7 +933,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-[#D95D24] dark:hover:text-amber-400 transition-colors"
                         >
                           <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>एडमिटर लॉगिन</span>
+                          <span>एडमिटर (Admin) लॉगिन</span>
                         </button>
                       </div>
                     </div>
@@ -777,7 +941,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 </div>
               )}
 
-              {/* VIEW 2: STEP-BY-STEP REGISTRATION WIZARD */}
+              {/* VIEW 2: 5-STEP REGISTRATION WIZARD */}
               {view === 'signup' && (
                 <div className="space-y-4">
                   {/* STEP 1: Full Name */}
@@ -785,7 +949,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     <div className="space-y-4">
                       <div className="space-y-1">
                         <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                          आपका पूरा नाम क्या है?
+                          STEP 1 · आपका पूरा नाम
                         </h3>
                         <p className="text-xs text-slate-600 dark:text-slate-300">
                           यह नाम आपकी हमर सुरता प्रोफ़ाइल पर दिखाई देगा।
@@ -800,10 +964,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              handleSignupNextStep();
+                              void handleSignupNextStep();
                             }
                           }}
-                          placeholder="पूरा नाम (उदा. रमेश कुमार)"
+                          placeholder="पूरा नाम (उदा. तरुण सिंगपुर)"
                           maxLength={FIELD_LIMITS.displayNameMax}
                           autoFocus
                           className="w-full min-h-[48px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
@@ -811,7 +975,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => handleSignupNextStep()}
+                        onClick={() => void handleSignupNextStep()}
                         className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44] active:scale-[0.99] transition-all"
                       >
                         <span>आगे बढ़ें</span>
@@ -820,12 +984,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     </div>
                   )}
 
-                  {/* STEP 2: Email or Google */}
+                  {/* STEP 2: Login Method (Google or Email) */}
                   {signupStep === 2 && (
                     <div className="space-y-4">
                       <div className="space-y-1">
                         <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                          खाता कैसे जोड़ना चाहते हैं?
+                          STEP 2 · Login Method चुनें
                         </h3>
                         <p className="text-xs text-slate-600 dark:text-slate-300">
                           Google चुनने पर अलग पासवर्ड बनाने की जरूरत नहीं होगी।
@@ -836,19 +1000,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         type="button"
                         onClick={handleSignupGoogleConnect}
                         disabled={isBusy}
-                        className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-white dark:bg-[#11141B] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/80 active:scale-[0.99] transition-all disabled:opacity-60"
+                        className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-white dark:bg-[#11141B] border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/80 active:scale-[0.99] transition-all disabled:opacity-60 shadow-sm"
                       >
                         <GoogleMark />
                         <span>
                           {googleLoading
                             ? 'Google से जुड़ रहा है...'
-                            : 'Google से अकाउंट बनाएं'}
+                            : 'Continue with Google'}
                         </span>
                       </button>
 
                       <div className="flex items-center gap-3 text-xs text-slate-400">
                         <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                        <span>या ईमेल से</span>
+                        <span>या Gmail से रजिस्टर करें</span>
                         <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
                       </div>
 
@@ -861,10 +1025,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              handleSignupNextStep('email');
+                              void handleSignupNextStep('email');
                             }
                           }}
-                          placeholder="आपका ईमेल पता"
+                          placeholder="आपका Gmail पता (उदा. name@gmail.com)"
                           autoComplete="email"
                           className="w-full min-h-[48px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
                         />
@@ -880,26 +1044,123 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleSignupNextStep('email')}
+                          onClick={() => void handleSignupNextStep('email')}
                           disabled={isBusy}
                           className="flex-1 min-h-[46px] px-4 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44] disabled:opacity-60"
                         >
-                          <span>ईमेल से आगे बढ़ें</span>
+                          <span>Register with Email</span>
                           <ArrowRight className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {/* STEP 3: Create Password (Email Registration Only) */}
+                  {/* STEP 3: Unique Username */}
                   {signupStep === 3 && (
                     <div className="space-y-4">
                       <div className="space-y-1">
                         <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                          हमर सुरता का नया पासवर्ड बनाएं
+                          STEP 3 · Unique Username चुनें
                         </h3>
                         <p className="text-xs text-slate-600 dark:text-slate-300">
-                          यह केवल इस ऐप का पासवर्ड है (अपना Google पासवर्ड यहाँ न लिखें)। यह Firebase Authentication में सुरक्षित रहता है।
+                          यह आपका विशेष लॉगिन नाम होगा (उदा. tarun123 या tarun_singpur)। बाद में Profile Settings से बदल भी सकते हैं।
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="relative">
+                          <AtSign className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+                          <input
+                            type="text"
+                            value={username}
+                            onChange={(e) => setUsername(normalizeUsernameInput(e.target.value))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSignupNextStep();
+                              }
+                            }}
+                            placeholder="tarun_singpur"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            maxLength={30}
+                            autoFocus
+                            className={`w-full min-h-[48px] pl-10 pr-10 py-2 rounded-2xl border bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                              usernameCheckState === 'taken' || usernameCheckState === 'invalid'
+                                ? 'border-red-400 dark:border-red-600 focus:ring-red-400'
+                                : usernameCheckState === 'available'
+                                  ? 'border-emerald-500 focus:ring-emerald-500'
+                                  : 'border-slate-200 dark:border-slate-700 focus:ring-[#146C53]'
+                            }`}
+                          />
+                          <span className="absolute right-3 top-3.5">
+                            {usernameCheckState === 'checking' && (
+                              <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
+                            )}
+                            {usernameCheckState === 'available' && (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                            )}
+                            {(usernameCheckState === 'taken' || usernameCheckState === 'invalid') && (
+                              <XCircle className="w-4 h-4 text-red-500" />
+                            )}
+                            {usernameCheckState === 'rules_pending' && (
+                              <Info className="w-4 h-4 text-amber-500" />
+                            )}
+                          </span>
+                        </div>
+
+                        {usernameCheckMessage && (
+                          <p
+                            className={`text-[11px] font-medium px-1 leading-snug ${
+                              usernameCheckState === 'available'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : usernameCheckState === 'taken' || usernameCheckState === 'invalid'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : usernameCheckState === 'rules_pending'
+                                    ? 'text-amber-700 dark:text-amber-300'
+                                    : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {usernameCheckMessage}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleSignupPrevStep}
+                          className="min-h-[46px] px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          पीछे
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSignupNextStep()}
+                          disabled={
+                            isBusy ||
+                            usernameCheckState === 'checking' ||
+                            usernameCheckState === 'taken' ||
+                            usernameCheckState === 'invalid'
+                          }
+                          className="flex-1 min-h-[46px] px-4 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44] disabled:opacity-60"
+                        >
+                          <span>{loading ? 'जांचा जा रहा है...' : 'आगे बढ़ें'}</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* STEP 4: Password (Email Registration Only — Google Users Skip Automatically) */}
+                  {signupStep === 4 && (
+                    <div className="space-y-4">
+                      <div className="space-y-1">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          STEP 4 · पासवर्ड बनाएं
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          यह केवल हमर सुरता का पासवर्ड है (अपना Google पासवर्ड यहाँ न लिखें)। यह Firebase Authentication में सुरक्षित रहता है।
                         </p>
                       </div>
 
@@ -924,7 +1185,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                               {[1, 2, 3, 4].map((seg) => (
                                 <span
                                   key={seg}
-                                  className={`h-1 rounded-full transition-colors ${
+                                  className={`h-1.5 rounded-full transition-colors ${
                                     passwordStrength.score >= seg
                                       ? passwordStrength.tone === 'weak'
                                         ? 'bg-red-500'
@@ -936,7 +1197,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                                 />
                               ))}
                             </div>
-                            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
                               {passwordStrength.label}
                             </p>
                           </div>
@@ -948,7 +1209,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                             type={showPassword ? 'text' : 'password'}
                             value={confirmPassword}
                             onChange={(e) => setConfirmPassword(e.target.value)}
-                            placeholder="पासवर्ड दोबारा दर्ज करें"
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSignupNextStep();
+                              }
+                            }}
+                            placeholder="Confirm Password (पासवर्ड दोबारा लिखें)"
                             autoComplete="new-password"
                             className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
                           />
@@ -965,7 +1232,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleSignupNextStep()}
+                          onClick={() => void handleSignupNextStep()}
                           className="flex-1 min-h-[46px] px-4 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#0f5a44]"
                         >
                           <span>आगे बढ़ें</span>
@@ -975,15 +1242,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     </div>
                   )}
 
-                  {/* STEP 4: Optional Mobile & Profile Photo */}
-                  {signupStep === 4 && (
-                    <div className="space-y-3.5">
+                  {/* STEP 5: Profile Setup & Finish Registration */}
+                  {signupStep === 5 && (
+                    <form onSubmit={handleSignupFinalSubmit} className="space-y-3.5">
                       <div className="space-y-1">
                         <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                          प्रोफ़ाइल फ़ोटो व मोबाइल (वैकल्पिक)
+                          STEP 5 · प्रोफ़ाइल सेटअप
                         </h3>
                         <p className="text-xs text-slate-600 dark:text-slate-300">
-                          इन्हें आप अभी जोड़ सकते हैं या छोड़कर आगे बढ़ सकते हैं।
+                          प्रोफ़ाइल फ़ोटो, मोबाइल, शहर और Bio वैकल्पिक हैं — बाद में भी बदल सकते हैं।
                         </p>
                       </div>
 
@@ -1010,7 +1277,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                             प्रोफ़ाइल फ़ोटो
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                            {avatarFile ? avatarFile.name : 'बाद में भी बदल सकते हैं'}
+                            {avatarFile ? avatarFile.name : 'वैकल्पिक — बाद में भी बदल सकते हैं'}
                           </p>
                         </div>
                         <input
@@ -1048,7 +1315,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                             type="text"
                             value={city}
                             onChange={(e) => setCity(e.target.value)}
-                            placeholder="शहर / जिला"
+                            placeholder="शहर / जिला (वैकल्पिक)"
                             maxLength={FIELD_LIMITS.cityMax}
                             className="w-full min-h-[44px] pl-10 pr-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
                           />
@@ -1057,83 +1324,36 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
                       <textarea
                         rows={2}
-                        value={reason}
-                        onChange={(e) => setReason(e.target.value)}
+                        value={bio}
+                        onChange={(e) => setBio(e.target.value)}
                         maxLength={300}
-                        placeholder="समुदाय से जुड़ने का छोटा परिचय"
+                        placeholder="छोटा Bio / परिचय (वैकल्पिक)"
                         className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 leading-snug resize-none focus:outline-none focus:ring-2 focus:ring-[#146C53]"
                       />
 
-                      <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer min-h-[32px] px-1">
+                      <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer px-1">
                         <input
                           type="checkbox"
                           checked={isArtist}
                           onChange={(e) => setIsArtist(e.target.checked)}
-                          className="rounded accent-[#146C53] w-4 h-4"
+                          className="rounded accent-[#146C53] w-4 h-4 shrink-0"
                         />
                         <span>मैं छत्तीसगढ़ी कलाकार / लोक रचनाकार हूँ</span>
                       </label>
 
-                      <div className="flex gap-2.5">
-                        <button
-                          type="button"
-                          onClick={handleSignupPrevStep}
-                          className="min-h-[46px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                        >
-                          पीछे
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            clearFeedback();
-                            setSignupStep(5);
-                          }}
-                          className="min-h-[46px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                        >
-                          छोड़ें
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSignupNextStep()}
-                          className="flex-1 min-h-[46px] px-4 rounded-2xl bg-[#146C53] text-white font-semibold text-sm flex items-center justify-center gap-1.5 hover:bg-[#0f5a44]"
-                        >
-                          <span>आगे बढ़ें</span>
-                          <ArrowRight className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* STEP 5: Terms & Conditions */}
-                  {signupStep === 5 && (
-                    <form onSubmit={handleSignupFinalSubmit} className="space-y-4">
-                      <div className="space-y-1">
-                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                          नियम एवं शर्तें
-                        </h3>
-                        <p className="text-xs text-slate-600 dark:text-slate-300">
-                          अंतिम चरण — कृपया समुदाय के सुरक्षित नियम स्वीकार करें।
-                        </p>
-                      </div>
-
-                      <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-[#11141B] text-xs text-slate-700 dark:text-slate-300 space-y-1.5 leading-relaxed">
-                        <p>• सम्मानजनक और पारिवारिक/सांस्कृतिक सामग्री ही साझा करें।</p>
-                        <p>• किसी अन्य सदस्य की निजी फ़ोटो या जानकारी बिना अनुमति साझा न करें।</p>
-                        <p>• आपका अकाउंट Firebase Authentication से सुरक्षित रहता है।</p>
-                        <p>• सामान्य अकाउंट को एडमिटर अधिकार केवल अधिकृत स्वीकृति से ही मिल सकते हैं।</p>
-                      </div>
-
-                      <label className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-800 dark:text-slate-200 cursor-pointer px-1">
+                      <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer px-1 pt-1">
                         <input
                           type="checkbox"
                           checked={termsAccepted}
                           onChange={(e) => setTermsAccepted(e.target.checked)}
                           className="mt-0.5 rounded accent-[#146C53] w-4 h-4 shrink-0"
                         />
-                        <span>मैं हमर सुरता के नियम एवं शर्तों को स्वीकार करता/करती हूँ।</span>
+                        <span>
+                          मैं हमर सुरता के सम्मानजनक व सुरक्षित समुदाय नियम स्वीकार करता/करती हूँ।
+                        </span>
                       </label>
 
-                      <div className="flex gap-2.5">
+                      <div className="flex gap-2.5 pt-1">
                         <button
                           type="button"
                           onClick={handleSignupPrevStep}
@@ -1147,13 +1367,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                           disabled={isBusy}
                           className="flex-1 min-h-[48px] px-4 rounded-2xl bg-[#146C53] text-white font-semibold text-sm hover:bg-[#0f5a44] active:scale-[0.99] transition-all disabled:opacity-60"
                         >
-                          {loading ? 'अकाउंट तैयार हो रहा है...' : 'अकाउंट बनाएं'}
+                          {loading ? 'अकाउंट तैयार हो रहा है...' : 'Finish Registration'}
                         </button>
                       </div>
                     </form>
                   )}
 
-                  {/* STEP 6: Account Created / Go straight to Home Page */}
+                  {/* STEP 6: Account Created / Email Verification */}
                   {signupStep === 6 && (
                     <div className="text-center space-y-4 py-2">
                       <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-[#146C53] dark:text-emerald-400 flex items-center justify-center mx-auto">
@@ -1166,7 +1386,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                               स्वागत है, {completedUser.displayName}!
                             </h3>
                             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                              आपका एकीकृत Firebase अकाउंट तैयार है। अब आप सभी डिवाइस पर इसी खाते से जुड़ सकते हैं।
+                              आपका Username <strong>@{completedUser.username}</strong> सुरक्षित हो गया है। अब आप सभी डिवाइस पर इसी Firebase खाते से जुड़ सकते हैं।
                             </p>
                           </div>
                           <button
@@ -1179,12 +1399,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                         </>
                       ) : (
                         <>
-                          <div className="space-y-1">
+                          <div className="space-y-1.5">
                             <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                              ईमेल सत्यापित करें
+                              ईमेल सत्यापित (Verify) करें
                             </h3>
                             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                              हमने <strong>{pendingVerifyEmail}</strong> पर सत्यापन लिंक भेजा है। लिंक पर क्लिक करके नीचे दबाएं और सीधे Home पर जाएं।
+                              हमने <strong>{pendingVerifyEmail}</strong> पर सत्यापन लिंक भेजा है। ईमेल (या Spam / Promotions फ़ोल्डर) में लिंक पर क्लिक करें, फिर नीचे दबाएं:
                             </p>
                           </div>
                           <div className="flex flex-col gap-2">
@@ -1203,7 +1423,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                               disabled={isBusy}
                               className="w-full min-h-[42px] px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-60"
                             >
-                              लिंक पुनः भेजें
+                              Verification लिंक पुनः भेजें
                             </button>
                           </div>
                         </>
@@ -1227,17 +1447,23 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 </div>
               )}
 
-              {/* VIEW 3: FORGOT PASSWORD */}
+              {/* VIEW 3: FORGOT PASSWORD (Honest Firebase Reset Link — NO Fake OTP) */}
               {view === 'reset' && (
                 <form onSubmit={handleResetSubmit} className="space-y-4">
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#11141B] border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Firebase Authentication सुरक्षित <strong>Password Reset Link</strong> आपके पंजीकृत Gmail पर भेजता है (OTP नहीं)। लिंक न दिखे तो <strong>Spam / Promotions</strong> फ़ोल्डर जरूर जांचें।
+                  </div>
+
                   <div className="relative">
                     <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                     <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="पंजीकृत ईमेल पता"
-                      autoComplete="email"
+                      type="text"
+                      value={loginIdentifier}
+                      onChange={(e) => setLoginIdentifier(e.target.value)}
+                      placeholder="पंजीकृत Gmail पता या Username"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      spellCheck={false}
                       required
                       className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-[#11141B] text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#146C53]"
                     />
@@ -1248,7 +1474,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     disabled={isBusy}
                     className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#146C53] text-white font-semibold text-sm hover:bg-[#0f5a44] active:scale-[0.99] transition-all disabled:opacity-60"
                   >
-                    {loading ? 'भेजा जा रहा है...' : 'पासवर्ड रीसेट लिंक भेजें'}
+                    {loading ? 'भेजा जा रहा है...' : 'Password Reset Link भेजें'}
                   </button>
 
                   <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 text-center">
@@ -1272,7 +1498,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               {pendingVerifyEmail && view !== 'signup' && (
                 <div className="p-3.5 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-xs text-blue-900 dark:text-blue-200 space-y-2.5">
                   <p className="leading-snug">
-                    <strong>{pendingVerifyEmail}</strong> पर भेजे गए लिंक से ईमेल सत्यापित करें, फिर नीचे दबाएं:
+                    <strong>{pendingVerifyEmail}</strong> पर भेजे गए लिंक से ईमेल सत्यापित करें (Spam / Promotions भी देखें), फिर नीचे दबाएं:
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <button

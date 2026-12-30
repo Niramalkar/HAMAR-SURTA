@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch, uploadPublicMediaWithProgress } from '../services/api';
-import { isFirebaseCloudMode } from '../services/firebaseCloudBridge';
+import {
+  checkUsernameAvailabilityCloud,
+  isFirebaseCloudMode,
+} from '../services/firebaseCloudBridge';
 import { isStaticHostMode } from '../services/staticHostBridge';
+import {
+  normalizeUsernameInput,
+  validateUsernameFormat,
+} from '../utils/authHelpers';
 import { validateMediaFileForType } from '../utils/mediaValidation';
 import {
   FIELD_LIMITS,
@@ -23,11 +30,14 @@ import { ResolvedImg } from './ResolvedMedia';
 import {
   AlertCircle,
   ArrowLeft,
+  AtSign,
   Bookmark,
   Camera,
   Check,
+  CheckCircle2,
   Edit3,
   KeyRound,
+  Loader2,
   LogOut,
   MapPin,
   Phone,
@@ -36,6 +46,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 
 interface ProfileViewProps {
@@ -119,6 +130,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const [editing, setEditing] = useState(false);
   const [displayName, setDisplayName] = useState(profile.displayName);
+  const [username, setUsername] = useState(profile.username);
+  const [usernameState, setUsernameState] = useState<
+    'idle' | 'checking' | 'available' | 'taken' | 'invalid'
+  >('idle');
+  const [usernameHint, setUsernameHint] = useState('');
   const [bio, setBio] = useState(profile.bio);
   const [city, setCity] = useState(profile.city);
   const [isArtist, setIsArtist] = useState(profile.isArtist);
@@ -134,11 +150,60 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   useEffect(() => {
     setDisplayName(profile.displayName);
+    setUsername(profile.username);
+    setUsernameState('idle');
+    setUsernameHint('');
     setBio(profile.bio);
     setCity(profile.city);
     setIsArtist(profile.isArtist);
     setArtistSpecialty(profile.artistSpecialty);
   }, [profile]);
+
+  useEffect(() => {
+    if (!editing || !isOwn) return;
+    const normalized = normalizeUsernameInput(username);
+    if (!normalized || normalized === profile.username.toLowerCase()) {
+      setUsernameState('idle');
+      setUsernameHint('');
+      return;
+    }
+    const fmt = validateUsernameFormat(normalized);
+    if (!fmt.ok) {
+      setUsernameState('invalid');
+      setUsernameHint(fmt.error);
+      return;
+    }
+    if (!isFirebaseCloudMode()) {
+      setUsernameState('available');
+      setUsernameHint(`@${fmt.normalized} मान्य है।`);
+      return;
+    }
+    let cancelled = false;
+    setUsernameState('checking');
+    setUsernameHint('उपलब्धता जांची जा रही है...');
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await checkUsernameAvailabilityCloud(fmt.normalized, profile.uid);
+        if (cancelled) return;
+        if (res.available) {
+          setUsernameState('available');
+          setUsernameHint(`@${res.normalized} उपलब्ध है!`);
+        } else {
+          setUsernameState(res.reason === 'taken' ? 'taken' : 'invalid');
+          setUsernameHint(res.error || 'यह Username उपलब्ध नहीं है।');
+        }
+      } catch {
+        if (!cancelled) {
+          setUsernameState('idle');
+          setUsernameHint('');
+        }
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [username, editing, isOwn, profile.uid, profile.username]);
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -178,12 +243,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       return;
     }
 
+    const nextUsername = normalizeUsernameInput(username);
+    const usernameChanged = nextUsername !== profile.username.toLowerCase();
+    if (usernameChanged) {
+      const fmt = validateUsernameFormat(nextUsername);
+      if (!fmt.ok) {
+        setErrorMsg(fmt.error);
+        return;
+      }
+      if (usernameState === 'taken') {
+        setErrorMsg('यह Username पहले से किसी सदस्य ने ले लिया है। कृपया दूसरा चुनें।');
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       await apiFetch('/api/profile', {
         method: 'PATCH',
         body: JSON.stringify({
           displayName: cleanName,
+          ...(usernameChanged ? { username: nextUsername } : {}),
           bio: bio.trim().slice(0, FIELD_LIMITS.bioMax),
           city: city.trim().slice(0, FIELD_LIMITS.cityMax),
           isArtist,
@@ -387,6 +467,46 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 placeholder="शहर / जिला"
                 className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm"
               />
+            </div>
+
+            <div className="space-y-1">
+              <div className="relative">
+                <AtSign className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                <input
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(normalizeUsernameInput(e.target.value))}
+                  maxLength={30}
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="यूनीक Username (उदा. tarun_singpur)"
+                  className="w-full min-h-[42px] pl-9 pr-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11141B] text-sm"
+                />
+                <span className="absolute right-3 top-3">
+                  {usernameState === 'checking' && (
+                    <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
+                  )}
+                  {usernameState === 'available' && (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                  )}
+                  {(usernameState === 'taken' || usernameState === 'invalid') && (
+                    <XCircle className="w-4 h-4 text-red-500" />
+                  )}
+                </span>
+              </div>
+              {usernameHint && (
+                <p
+                  className={`text-[11px] font-medium px-1 ${
+                    usernameState === 'available'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : usernameState === 'taken' || usernameState === 'invalid'
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-slate-500'
+                  }`}
+                >
+                  {usernameHint}
+                </p>
+              )}
             </div>
 
             <textarea

@@ -30,6 +30,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -99,7 +100,14 @@ import type {
   UserPublic,
 } from '../types';
 
-import { formatFirebaseAuthError, getFirebaseAuthConsoleUrls } from '../utils/authHelpers';
+import {
+  formatFirebaseAuthError,
+  getFirebaseAuthConsoleUrls,
+  maskEmailAddress,
+  parseLoginIdentifier,
+  suggestUsernameFromSeed,
+  validateUsernameFormat,
+} from '../utils/authHelpers';
 
 const ADMIN_EMAIL = 'gangberrt@gmail.com';
 const FIREBASE_CLOUD_FLAG_KEY = 'hamar_surta_firebase_cloud_session';
@@ -112,6 +120,8 @@ let firebaseCloudActive = false;
 
 interface PendingSignupMeta {
   displayName: string;
+  username?: string;
+  bio?: string;
   city: string;
   phone?: string;
   isArtist: boolean;
@@ -152,6 +162,7 @@ function markStorageTemporarilyUnavailable(): void {
   }
 }
 let pendingLinkCredential: { email: string; credential: AuthCredential } | null = null;
+let lastRedirectError: unknown = null;
 
 export function getPendingLinkEmail(): string {
   return pendingLinkCredential?.email || '';
@@ -159,6 +170,12 @@ export function getPendingLinkEmail(): string {
 
 export function clearPendingLinkCredential(): void {
   pendingLinkCredential = null;
+}
+
+export function consumeLastRedirectError(): unknown {
+  const err = lastRedirectError;
+  lastRedirectError = null;
+  return err;
 }
 
 function isCloudUserVerified(user: User | null | undefined): boolean {
@@ -284,10 +301,201 @@ function tsToMs(val: unknown, fallback = Date.now()): number {
 function sanitizeUsername(raw: string, uid: string): string {
   const cleaned = raw
     .toLowerCase()
-    .replace(/[^a-z0-9_.]/g, '')
-    .slice(0, 28);
-  if (cleaned.length >= 2) return cleaned;
-  return `member_${uid.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 8) || 'cg'}`;
+    .replace(/[^a-z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 24);
+  if (cleaned.length >= 3) return cleaned;
+  return `member_${uid.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 8).toLowerCase() || 'cg'}`;
+}
+
+export type UsernameAvailabilityStatus = {
+  available: boolean;
+  normalized: string;
+  reason: 'ok' | 'taken' | 'invalid' | 'rules_pending';
+  error?: string;
+};
+
+export async function checkUsernameAvailabilityCloud(
+  rawUsername: string,
+  excludeUid?: string
+): Promise<UsernameAvailabilityStatus> {
+  const check = validateUsernameFormat(rawUsername);
+  if (!check.ok) {
+    return {
+      available: false,
+      normalized: check.normalized,
+      reason: 'invalid',
+      error: check.error,
+    };
+  }
+  const normalized = check.normalized;
+  let rulesPending = false;
+  try {
+    const snap = await getDoc(doc(db, 'usernames', normalized));
+    if (snap.exists()) {
+      const ownerUid = String(snap.data()?.uid || '');
+      if (!excludeUid || ownerUid !== excludeUid) {
+        return {
+          available: false,
+          normalized,
+          reason: 'taken',
+          error: 'यह Username पहले से लिया जा चुका है। कृपया कोई दूसरा Username चुनें।',
+        };
+      }
+      return { available: true, normalized, reason: 'ok' };
+    }
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'permission-denied') {
+      rulesPending = true;
+    } else {
+      throw err;
+    }
+  }
+
+  // Secondary check against existing public profiles (handles legacy accounts created before /usernames)
+  try {
+    const qSnap = await getDocs(
+      query(
+        collection(db, 'users_public'),
+        where('isBlocked', '==', false),
+        where('username', '==', normalized),
+        limit(3)
+      )
+    );
+    const conflict = qSnap.docs.find((d) => !excludeUid || d.id !== excludeUid);
+    if (conflict) {
+      return {
+        available: false,
+        normalized,
+        reason: 'taken',
+        error: 'यह Username पहले से किसी सदस्य द्वारा उपयोग किया जा रहा है।',
+      };
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+
+  if (rulesPending) {
+    return { available: true, normalized, reason: 'rules_pending' };
+  }
+  return { available: true, normalized, reason: 'ok' };
+}
+
+export async function claimUsernameCloud(
+  rawUsername: string,
+  uid: string,
+  email: string,
+  previousUsername?: string
+): Promise<string> {
+  const check = validateUsernameFormat(rawUsername);
+  if (!check.ok) {
+    throw new Error(check.error);
+  }
+  const normalized = check.normalized;
+  const cleanEmail = email.trim().toLowerCase().slice(0, 150);
+
+  // Verify no legacy profile already owns this username
+  const availability = await checkUsernameAvailabilityCloud(normalized, uid);
+  if (!availability.available && availability.reason === 'taken') {
+    throw Object.assign(
+      new Error(availability.error || 'यह Username पहले से लिया जा चुका है।'),
+      { code: 'USERNAME_TAKEN' }
+    );
+  }
+
+  if (cleanEmail && availability.reason !== 'rules_pending') {
+    const newRef = doc(db, 'usernames', normalized);
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(newRef);
+        if (snap.exists() && String(snap.data()?.uid || '') !== uid) {
+          throw Object.assign(
+            new Error('यह Username पहले से किसी अन्य सदस्य ने ले लिया है। कृपया दूसरा चुनें।'),
+            { code: 'USERNAME_TAKEN' }
+          );
+        }
+        if (snap.exists()) {
+          tx.update(newRef, {
+            uid,
+            username: normalized,
+            email: cleanEmail,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(newRef, {
+            uid,
+            username: normalized,
+            email: cleanEmail,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+
+      const oldNorm = (previousUsername || '').trim().toLowerCase();
+      if (oldNorm && oldNorm !== normalized && /^[a-z0-9_]{3,30}$/.test(oldNorm)) {
+        try {
+          const oldRef = doc(db, 'usernames', oldNorm);
+          const oldSnap = await getDoc(oldRef);
+          if (oldSnap.exists() && String(oldSnap.data()?.uid || '') === uid) {
+            await deleteDoc(oldRef);
+          }
+        } catch {
+          // Non-fatal cleanup of previous username mapping
+        }
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'USERNAME_TAKEN') throw err;
+      if (code !== 'permission-denied') {
+        throw err;
+      }
+    }
+  }
+  return normalized;
+}
+
+export async function resolveLoginEmailCloud(identifier: string): Promise<{
+  email: string;
+  viaUsername: boolean;
+}> {
+  const parsed = parseLoginIdentifier(identifier);
+  if (parsed.kind === 'invalid') {
+    throw new Error(parsed.error);
+  }
+  if (parsed.kind === 'email') {
+    return { email: parsed.value, viaUsername: false };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'usernames', parsed.value));
+    if (!snap.exists()) {
+      throw Object.assign(
+        new Error('यह Username किसी खाते से नहीं जुड़ा है। कृपया सही Username या अपना Gmail पता दर्ज करें।'),
+        { code: 'USERNAME_NOT_FOUND' }
+      );
+    }
+    const resolvedEmail = String(snap.data()?.email || '').trim().toLowerCase();
+    if (!resolvedEmail) {
+      throw Object.assign(
+        new Error('इस Username के साथ कोई ईमेल पता नहीं मिला। कृपया Gmail से लॉगिन करें।'),
+        { code: 'USERNAME_NOT_FOUND' }
+      );
+    }
+    return { email: resolvedEmail, viaUsername: true };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'USERNAME_NOT_FOUND') throw err;
+    if (code === 'permission-denied') {
+      throw Object.assign(
+        new Error(
+          'Username लॉगिन के लिए Firebase Console में अपडेट किए गए Firestore Rules प्रकाशित करना बाकी है। अभी कृपया अपने Gmail पते से लॉगिन करें।'
+        ),
+        { code: 'USERNAME_RULES_MISSING' }
+      );
+    }
+    throw err;
+  }
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -722,16 +930,39 @@ export async function ensureCloudUserRecordWithStatus(
     firebaseUser.email?.split('@')[0] ||
     (firebaseUser.phoneNumber ? `सदस्य ${firebaseUser.phoneNumber.slice(-4)}` : 'हमर सुरता सदस्य')
   ).slice(0, 80);
-  const username = sanitizeUsername(
-    firebaseUser.email?.split('@')[0] || displayName,
+
+  let username = sanitizeUsername(
+    pendingMeta?.username ||
+      suggestUsernameFromSeed(displayName, firebaseUser.email || ''),
     uid
   );
+  if (firebaseUser.email) {
+    try {
+      const av = await checkUsernameAvailabilityCloud(username, uid);
+      if (!av.available && av.reason === 'taken') {
+        const suffix = uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toLowerCase() || 'cg';
+        username = `${username.slice(0, 25)}_${suffix}`;
+      }
+      await claimUsernameCloud(username, uid, firebaseUser.email);
+    } catch {
+      // Fallback: keep non-conflicting generated username even if /usernames rules are not yet published
+    }
+  }
+
   let avatarUrl = (
     firebaseUser.photoURL || './src/assets/images/cg_artist_portrait_1797066206454.jpg'
   ).slice(0, 500);
   const city = (isAdmin ? 'रायपुर, छत्तीसगढ़' : pendingMeta?.city || 'छत्तीसगढ़').slice(0, 80);
   const privatePhone = (pendingMeta?.phone || firebaseUser.phoneNumber || '').trim().slice(0, 30);
   const isArtist = isAdmin ? true : Boolean(pendingMeta?.isArtist);
+  const bio = (
+    pendingMeta?.bio ||
+    (isAdmin
+      ? 'हमर सुरता क्लाउड गैलरी, छत्तीसगढ़ी श्लोक अउ समुदाय एडमिटर।'
+      : 'छत्तीसगढ़ की माटी अउ सुरता से जुड़े नए संगवारी।')
+  )
+    .trim()
+    .slice(0, 300);
   const admissionReason = (
     pendingMeta?.reason ||
     'Firebase क्लाउड अकाउंट द्वारा नया सदस्य एडमिशन अनुरोध।'
@@ -743,9 +974,7 @@ export async function ensureCloudUserRecordWithStatus(
     uid,
     displayName,
     username,
-    bio: isAdmin
-      ? 'हमर सुरता क्लाउड गैलरी, छत्तीसगढ़ी श्लोक अउ समुदाय एडमिटर।'
-      : 'छत्तीसगढ़ की माटी अउ सुरता से जुड़े नए संगवारी।',
+    bio,
     avatarUrl,
     city,
     isArtist,
@@ -890,12 +1119,31 @@ export async function signInWithGoogleForSignup(
       }
       throw err;
     }
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      setRedirectPending(true);
+      setFirebaseCloudMode(true);
+      try {
+        await signInWithRedirect(auth, googleProvider);
+      } catch (redirectErr) {
+        setRedirectPending(false);
+        setFirebaseCloudMode(false);
+        throw redirectErr;
+      }
+      throw Object.assign(new Error('Google लॉगिन पेज पर भेजा जा रहा है...'), {
+        code: 'AUTH_REDIRECT_STARTED',
+      });
+    }
     throw err;
   }
 }
 
 export async function updateOnboardingProfileCloud(input: {
   displayName?: string;
+  username?: string;
+  bio?: string;
   phone?: string;
   city?: string;
   isArtist?: boolean;
@@ -920,7 +1168,23 @@ export async function updateOnboardingProfileCloud(input: {
     .trim()
     .slice(0, 80);
   const nextCity = (input.city || String(existing.city || 'छत्तीसगढ़')).trim().slice(0, 80);
+  const nextBio = (
+    typeof input.bio === 'string' && input.bio.trim()
+      ? input.bio.trim()
+      : String(existing.bio || 'छत्तीसगढ़ की माटी अउ सुरता से जुड़े संगवारी।')
+  ).slice(0, 300);
   const nextIsArtist = typeof input.isArtist === 'boolean' ? input.isArtist : Boolean(existing.isArtist);
+  const oldUsername = String(existing.username || '').trim().toLowerCase();
+  let nextUsername = oldUsername;
+  if (input.username && input.username.trim()) {
+    nextUsername = await claimUsernameCloud(
+      input.username,
+      uid,
+      current.email || '',
+      oldUsername
+    );
+  }
+
   let nextAvatarUrl = String(existing.avatarUrl || '');
 
   if (input.avatarFile) {
@@ -949,6 +1213,8 @@ export async function updateOnboardingProfileCloud(input: {
 
   await updateDoc(userRef, {
     displayName: nextName,
+    username: nextUsername || oldUsername,
+    bio: nextBio,
     city: nextCity,
     isArtist: nextIsArtist,
     artistSpecialty: isAdmin
@@ -984,6 +1250,7 @@ export async function updateOnboardingProfileCloud(input: {
       if (reqSnap.exists()) {
         await updateDoc(reqRef, {
           displayName: nextName,
+          username: (nextUsername || oldUsername).slice(0, 40),
           city: nextCity,
           reason: (
             input.reason ||
@@ -1050,18 +1317,20 @@ export async function signInWithGoogleCloud(): Promise<UserPublic> {
         setFirebaseCloudMode(false);
         throw redirectErr;
       }
-      throw new Error('Google लॉगिन पेज पर रीडायरेक्ट किया जा रहा है...');
+      throw Object.assign(new Error('Google लॉगिन पेज पर भेजा जा रहा है...'), {
+        code: 'AUTH_REDIRECT_STARTED',
+      });
     }
     throw err;
   }
 }
 
 export async function signInWithEmailCloud(
-  email: string,
+  identifier: string,
   password: string
 ): Promise<UserPublic> {
   assertBrowserOnline();
-  const cleanEmail = email.trim().toLowerCase();
+  const { email: cleanEmail } = await resolveLoginEmailCloud(identifier);
   const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
   if (!cred.user.emailVerified) {
     try {
@@ -1097,10 +1366,12 @@ export async function signInWithEmailCloud(
 
 export async function registerWithEmailCloud(input: {
   displayName: string;
+  username?: string;
   email: string;
   password: string;
   phone?: string;
   city?: string;
+  bio?: string;
   isArtist?: boolean;
   reason?: string;
   avatarFile?: File | null;
@@ -1108,6 +1379,18 @@ export async function registerWithEmailCloud(input: {
   assertBrowserOnline();
   const cleanEmail = input.email.trim().toLowerCase();
   const cleanName = input.displayName.trim().slice(0, 80);
+
+  let cleanUsername = '';
+  if (input.username && input.username.trim()) {
+    const check = await checkUsernameAvailabilityCloud(input.username);
+    if (!check.available) {
+      throw Object.assign(new Error(check.error || 'यह Username उपलब्ध नहीं है।'), {
+        code: check.reason === 'taken' ? 'USERNAME_TAKEN' : 'INVALID_USERNAME',
+      });
+    }
+    cleanUsername = check.normalized;
+  }
+
   const cred = await createUserWithEmailAndPassword(auth, cleanEmail, input.password);
   try {
     if (cleanName) {
@@ -1121,6 +1404,8 @@ export async function registerWithEmailCloud(input: {
     : null;
   savePendingSignupMeta(cred.user.uid, {
     displayName: cleanName || cleanEmail.split('@')[0] || 'हमर सुरता सदस्य',
+    username: cleanUsername || undefined,
+    bio: (input.bio || '').trim().slice(0, 300),
     city: (input.city || 'छत्तीसगढ़').trim().slice(0, 80),
     phone: (input.phone || '').trim().slice(0, 30),
     isArtist: Boolean(input.isArtist),
@@ -1250,9 +1535,13 @@ export async function checkEmailVerificationCloud(): Promise<UserPublic> {
   return ensureCloudUserRecord(refreshed);
 }
 
-export async function sendPasswordResetCloud(email: string): Promise<void> {
-  const cleanEmail = email.trim().toLowerCase();
+export async function sendPasswordResetCloud(identifier: string): Promise<{ sentToLabel: string }> {
+  assertBrowserOnline();
+  const { email: cleanEmail, viaUsername } = await resolveLoginEmailCloud(identifier);
   await sendPasswordResetEmail(auth, cleanEmail);
+  return {
+    sentToLabel: viaUsername ? maskEmailAddress(cleanEmail) : cleanEmail,
+  };
 }
 
 export async function signOutFirebaseCloud(): Promise<void> {
@@ -1274,8 +1563,8 @@ export async function restoreFirebaseCloudSession(): Promise<UserPublic | null> 
       if (redirectRes?.user) {
         redirectUser = redirectRes.user;
       }
-    } catch {
-      // Ignore redirect errors if redirect did not complete
+    } catch (err) {
+      lastRedirectError = err;
     } finally {
       setRedirectPending(false);
     }
@@ -1814,6 +2103,26 @@ export async function handleFirebaseCloudFetch(
       const displayName = String(body.displayName ?? caller.displayName).trim().slice(0, 80);
       if (!displayName) return jsonResponse({ error: 'मान्य नाम दर्ज करें।' }, 400);
 
+      let nextUsername = caller.username;
+      if (typeof body.username === 'string' && body.username.trim()) {
+        const requested = body.username.trim().replace(/^@+/, '').toLowerCase();
+        if (requested !== caller.username.toLowerCase()) {
+          try {
+            nextUsername = await claimUsernameCloud(
+              requested,
+              caller.uid,
+              auth.currentUser?.email || '',
+              caller.username
+            );
+          } catch (err) {
+            return jsonResponse(
+              { error: formatFirebaseAuthError(err).message },
+              400
+            );
+          }
+        }
+      }
+
       const nextBio = String(body.bio ?? caller.bio).trim().slice(0, 300);
       const nextCity = String(body.city ?? caller.city).trim().slice(0, 80);
       const nextArtist = typeof body.isArtist === 'boolean' ? body.isArtist : caller.isArtist;
@@ -1833,6 +2142,7 @@ export async function handleFirebaseCloudFetch(
       try {
         await updateDoc(doc(db, 'users_public', caller.uid), {
           displayName,
+          username: nextUsername,
           bio: nextBio,
           city: nextCity,
           isArtist: nextArtist,
@@ -1848,6 +2158,7 @@ export async function handleFirebaseCloudFetch(
         user: {
           ...caller,
           displayName,
+          username: nextUsername,
           bio: nextBio,
           city: nextCity,
           isArtist: nextArtist,

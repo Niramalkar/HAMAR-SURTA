@@ -5,7 +5,35 @@ export interface FormattedAuthError {
   isProviderDisabled: boolean;
   needsVerification: boolean;
   needsAccountLink?: boolean;
+  isRedirectInfo?: boolean;
 }
+
+export const RESERVED_USERNAMES = new Set([
+  'admin',
+  'administrator',
+  'admitter',
+  'root',
+  'system',
+  'support',
+  'help',
+  'official',
+  'hamarsurta',
+  'hamar_surta',
+  'moderator',
+  'mod',
+  'staff',
+  'security',
+  'owner',
+  'api',
+  'auth',
+  'login',
+  'signup',
+  'register',
+  'settings',
+  'profile',
+  'null',
+  'undefined',
+]);
 
 export function normalizeIdentifier(raw: string): string {
   return String(raw || '').trim().toLowerCase();
@@ -14,6 +42,131 @@ export function normalizeIdentifier(raw: string): string {
 export function isEmailIdentifier(raw: string): boolean {
   const clean = normalizeIdentifier(raw);
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
+}
+
+/**
+ * Strips whitespace and a single leading '@' while preserving invalid
+ * characters so validation can report exact user-facing feedback.
+ */
+export function normalizeUsernameInput(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+}
+
+export function suggestUsernameFromSeed(displayName: string, email = ''): string {
+  const emailPrefix = email && email.includes('@') ? email.split('@')[0] : '';
+  const source = (displayName || emailPrefix || 'member')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .replace(/_+/g, '_');
+  let candidate = source.slice(0, 24);
+  if (candidate.length < 3) {
+    const fallbackEmail = emailPrefix.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20);
+    candidate = fallbackEmail.length >= 3 ? fallbackEmail : `cg_member`;
+  }
+  if (RESERVED_USERNAMES.has(candidate)) {
+    candidate = `${candidate}_cg`;
+  }
+  return candidate.slice(0, 30);
+}
+
+export function validateUsernameFormat(raw: string): {
+  ok: boolean;
+  normalized: string;
+  error: string;
+} {
+  const normalized = normalizeUsernameInput(raw);
+  if (!normalized) {
+    return {
+      ok: false,
+      normalized,
+      error: 'कृपया एक यूनीक Username चुनें (उदा. tarun123 या tarun_singpur)।',
+    };
+  }
+  if (normalized.length < 3) {
+    return {
+      ok: false,
+      normalized,
+      error: 'Username कम से कम 3 अक्षरों का होना चाहिए (उदा. tarun123)।',
+    };
+  }
+  if (normalized.length > 30) {
+    return {
+      ok: false,
+      normalized,
+      error: 'Username 30 अक्षरों से अधिक नहीं हो सकता।',
+    };
+  }
+  if (!/^[a-z0-9_]+$/.test(normalized)) {
+    return {
+      ok: false,
+      normalized,
+      error: 'Username में केवल छोटे अंग्रेज़ी अक्षर (a-z), अंक (0-9) और underscore (_) ही रखें।',
+    };
+  }
+  if (/^_+$/.test(normalized)) {
+    return {
+      ok: false,
+      normalized,
+      error: 'Username में कम से कम एक अक्षर या अंक होना चाहिए।',
+    };
+  }
+  if (RESERVED_USERNAMES.has(normalized)) {
+    return {
+      ok: false,
+      normalized,
+      error: 'यह Username सुरक्षित (Reserved) है। कृपया कोई दूसरा Username चुनें।',
+    };
+  }
+  return { ok: true, normalized, error: '' };
+}
+
+export function parseLoginIdentifier(raw: string): {
+  kind: 'email' | 'username' | 'invalid';
+  value: string;
+  error: string;
+} {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    return {
+      kind: 'invalid',
+      value: '',
+      error: 'कृपया अपना Username या Gmail पता दर्ज करें।',
+    };
+  }
+  if (trimmed.includes('@') && !trimmed.startsWith('@')) {
+    const cleanEmail = normalizeIdentifier(trimmed);
+    if (!isEmailIdentifier(cleanEmail)) {
+      return {
+        kind: 'invalid',
+        value: cleanEmail,
+        error: 'कृपया सही Gmail पता दर्ज करें (उदा. name@gmail.com)।',
+      };
+    }
+    return { kind: 'email', value: cleanEmail, error: '' };
+  }
+  const uCheck = validateUsernameFormat(trimmed);
+  if (!uCheck.ok) {
+    return {
+      kind: 'invalid',
+      value: uCheck.normalized,
+      error: 'कृपया सही Username (उदा. tarun_singpur) या Gmail पता दर्ज करें।',
+    };
+  }
+  return { kind: 'username', value: uCheck.normalized, error: '' };
+}
+
+export function maskEmailAddress(email: string): string {
+  const clean = normalizeIdentifier(email);
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return clean;
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (local.length <= 2) return `${local[0] || '*'}***@${domain}`;
+  return `${local.slice(0, 2)}***${local.slice(-1)}@${domain}`;
 }
 
 export function normalizePhoneDigits(raw: string): string {
@@ -60,14 +213,56 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
   const rawMsg = err instanceof Error ? err.message : String(err || '');
   const hostLabel = currentHost ? ` (${currentHost})` : '';
 
+  if (code === 'AUTH_REDIRECT_STARTED') {
+    return {
+      code,
+      message: 'Google लॉगिन पेज पर भेजा जा रहा है...',
+      isUnauthorizedDomain: false,
+      isProviderDisabled: false,
+      needsVerification: false,
+      isRedirectInfo: true,
+    };
+  }
+
   if (code === 'email_not_verified' || code === 'EMAIL_NOT_VERIFIED') {
     return {
       code: 'EMAIL_NOT_VERIFIED',
       message:
-        'आपका ईमेल अभी सत्यापित (Verified) नहीं है। कृपया इनबॉक्स/स्पैम में भेजे गए लिंक पर क्लिक करें, फिर "ईमेल सत्यापन जांचें" दबाएं।',
+        'आपका ईमेल अभी सत्यापित (Verified) नहीं है। कृपया इनबॉक्स/Spam/Promotions में भेजे गए लिंक पर क्लिक करें, फिर "सत्यापन जांचें" दबाएं।',
       isUnauthorizedDomain: false,
       isProviderDisabled: false,
       needsVerification: true,
+    };
+  }
+
+  if (code === 'USERNAME_TAKEN') {
+    return {
+      code,
+      message: 'यह Username पहले से किसी अन्य सदस्य ने ले लिया है। कृपया दूसरा Username चुनें।',
+      isUnauthorizedDomain: false,
+      isProviderDisabled: false,
+      needsVerification: false,
+    };
+  }
+
+  if (code === 'USERNAME_NOT_FOUND') {
+    return {
+      code,
+      message: 'यह Username किसी खाते से नहीं जुड़ा है। कृपया सही Username या अपना Gmail पता दर्ज करें।',
+      isUnauthorizedDomain: false,
+      isProviderDisabled: false,
+      needsVerification: false,
+    };
+  }
+
+  if (code === 'USERNAME_RULES_MISSING') {
+    return {
+      code,
+      message:
+        'Username से लॉगिन के लिए Firebase Console में अपडेट किए गए Firestore Rules प्रकाशित होना बाकी है। अभी कृपया अपने Gmail पते से लॉगिन करें।',
+      isUnauthorizedDomain: false,
+      isProviderDisabled: false,
+      needsVerification: false,
     };
   }
 
@@ -84,7 +279,7 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
       return {
         code,
         message:
-          'Firebase Console में Email/Password लॉगिन चालू नहीं है। कृपया Authentication → Sign-in method में "Email/Password" को Enable करें (या Google से लॉगिन करें)।',
+          'Firebase Console में यह लॉगिन विकल्प चालू नहीं है। कृपया Authentication → Sign-in method में "Email/Password" और "Google" को Enable करें।',
         isUnauthorizedDomain: false,
         isProviderDisabled: true,
         needsVerification: false,
@@ -95,7 +290,7 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
       return {
         code,
         message:
-          'ईमेल या पासवर्ड गलत है। कृपया सही जानकारी दर्ज करें, या नीचे "पासवर्ड रीसेट करें" से नया पासवर्ड सेट करें। यदि यह खाता पहले लोकल Preview में बना था, तो ऊपर नया Firebase क्लाउड खाता बनाएं या Google से लॉगिन करें।',
+          'Username/Gmail या पासवर्ड गलत है। कृपया सही जानकारी जांचें, या नीचे "पासवर्ड भूल गए?" से नया पासवर्ड रीसेट लिंक मंगाएं।',
         isUnauthorizedDomain: false,
         isProviderDisabled: false,
         needsVerification: false,
@@ -104,7 +299,7 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
       return {
         code,
         message:
-          'यह ईमेल Firebase क्लाउड खाते में पंजीकृत नहीं है। कृपया पहले "नया क्लाउड खाता बनाएं" या Google से लॉगिन करें।',
+          'यह खाता पंजीकृत नहीं है। कृपया नया अकाउंट बनाएं या सही Gmail पता दर्ज करें।',
         isUnauthorizedDomain: false,
         isProviderDisabled: false,
         needsVerification: false,
@@ -112,7 +307,7 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
     case 'auth/invalid-email':
       return {
         code,
-        message: 'कृपया सही ईमेल पता दर्ज करें (उदा. name@gmail.com)।',
+        message: 'कृपया सही Gmail पता दर्ज करें (उदा. name@gmail.com)।',
         isUnauthorizedDomain: false,
         isProviderDisabled: false,
         needsVerification: false,
@@ -121,7 +316,7 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
       return {
         code,
         message:
-          'यह ईमेल पहले से पंजीकृत है। नया डुप्लीकेट अकाउंट बनाने के बजाय ऊपर Google से लॉगिन करें, ईमेल-पासवर्ड डालकर लॉगिन करें या "पासवर्ड भूल गए?" से पासवर्ड रीसेट करें।',
+          'यह Gmail पहले से पंजीकृत है। डुप्लीकेट अकाउंट बनाने के बजाय Google से लॉगिन करें, पासवर्ड डालकर लॉगिन करें या "पासवर्ड भूल गए?" चुनें।',
         isUnauthorizedDomain: false,
         isProviderDisabled: false,
         needsVerification: false,
@@ -130,7 +325,7 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
       return {
         code,
         message:
-          'इस ईमेल से पहले से एक अकाउंट मौजूद है। सुरक्षित रूप से दोनों को जोड़ने (Link) के लिए कृपया एक बार अपना ईमेल और पासवर्ड डालकर लॉगिन करें — आपका Google लॉगिन अपने-आप उसी पुराने अकाउंट से जुड़ जाएगा।',
+          'इस Gmail से पहले से एक अकाउंट मौजूद है। सुरक्षित रूप से दोनों को जोड़ने (Link) के लिए एक बार अपना ईमेल और पासवर्ड डालकर लॉगिन करें — Google लॉगिन उसी खाते से जुड़ जाएगा।',
         isUnauthorizedDomain: false,
         isProviderDisabled: false,
         needsVerification: false,
@@ -140,7 +335,7 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
       return {
         code,
         message:
-          'यह लॉगिन विकल्प पहले से दूसरे अकाउंट से जुड़ा हुआ है। कृपया अपने पुराने ईमेल या Google अकाउंट से लॉगिन करें।',
+          'यह लॉगिन विकल्प पहले से दूसरे अकाउंट से जुड़ा हुआ है। कृपया अपने पुराने Gmail या Google अकाउंट से लॉगिन करें।',
         isUnauthorizedDomain: false,
         isProviderDisabled: false,
         needsVerification: false,
@@ -157,7 +352,7 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
       return {
         code,
         message:
-          'बहुत अधिक गलत प्रयास हुए हैं। सुरक्षा कारणों से कृपया कुछ मिनट बाद पुनः प्रयास करें या पासवर्ड रीसेट करें।',
+          'बहुत अधिक प्रयास हुए हैं। सुरक्षा कारणों से कृपया कुछ मिनट बाद पुनः प्रयास करें या पासवर्ड रीसेट लिंक मंगाएं।',
         isUnauthorizedDomain: false,
         isProviderDisabled: false,
         needsVerification: false,
@@ -178,11 +373,20 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
         isProviderDisabled: false,
         needsVerification: false,
       };
+    case 'auth/popup-blocked':
+      return {
+        code,
+        message:
+          'ब्राउज़र ने Google लॉगिन पॉपअप रोक दिया। कृपया पॉपअप अनुमति दें या दोबारा दबाकर रीडायरेक्ट लॉगिन पूरा करें।',
+        isUnauthorizedDomain: false,
+        isProviderDisabled: false,
+        needsVerification: false,
+      };
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
       return {
         code,
-        message: 'Google लॉगिन विंडो बंद हो गई। कृपया दोबारा प्रयास करें।',
+        message: 'Google लॉगिन रद्द कर दिया गया या विंडो बंद हो गई। कृपया दोबारा प्रयास करें।',
         isUnauthorizedDomain: false,
         isProviderDisabled: false,
         needsVerification: false,
@@ -216,6 +420,15 @@ export function formatFirebaseAuthError(err: unknown, currentHost = ''): Formatt
 }
 
 export type SignupMethod = 'email' | 'google';
+/**
+ * Exact 5-step registration wizard + step 6 internal completion/verification view:
+ * 1: Full Name (पूरा नाम)
+ * 2: Login Method (Google or Email)
+ * 3: Unique Username (tarun123 / tarun_singpur)
+ * 4: Password (Email ONLY — skipped automatically for Google!)
+ * 5: Profile Setup (Photo, optional Mobile, optional Location, Bio, Terms)
+ * 6: Completion / Email Verification Screen
+ */
 export type SignupStepNumber = 1 | 2 | 3 | 4 | 5 | 6;
 
 export interface PasswordStrengthInfo {
@@ -248,7 +461,7 @@ export function getPasswordStrength(password: string): PasswordStrengthInfo {
 }
 
 export function getVisibleSignupSteps(method: SignupMethod | null): SignupStepNumber[] {
-  if (method === 'google') return [1, 2, 4, 5];
+  if (method === 'google') return [1, 2, 3, 5];
   return [1, 2, 3, 4, 5];
 }
 
@@ -258,9 +471,12 @@ export function validateSignupStep(
   values: {
     displayName: string;
     email: string;
+    username: string;
+    usernameAvailable?: boolean | null;
     password: string;
     confirmPassword: string;
     phone: string;
+    bio?: string;
     termsAccepted: boolean;
   }
 ): { ok: boolean; error: string } {
@@ -275,37 +491,52 @@ export function validateSignupStep(
   if (step === 2) {
     if (method === 'google') return { ok: true, error: '' };
     if (!isEmailIdentifier(values.email)) {
-      return { ok: false, error: 'कृपया सही ईमेल पता दर्ज करें (उदा. name@gmail.com)।' };
+      return { ok: false, error: 'कृपया सही Gmail पता दर्ज करें (उदा. name@gmail.com)।' };
     }
     return { ok: true, error: '' };
   }
 
   if (step === 3) {
-    if (method === 'google') return { ok: true, error: '' };
-    if (values.password.length < 6) {
-      return { ok: false, error: 'पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।' };
+    const check = validateUsernameFormat(values.username);
+    if (!check.ok) {
+      return { ok: false, error: check.error };
     }
-    if (values.confirmPassword && values.password !== values.confirmPassword) {
-      return { ok: false, error: 'दोनों पासवर्ड एक जैसे नहीं हैं। कृपया दोबारा जांचें।' };
+    if (values.usernameAvailable === false) {
+      return {
+        ok: false,
+        error: 'यह Username पहले से लिया जा चुका है। कृपया कोई दूसरा Username चुनें।',
+      };
     }
     return { ok: true, error: '' };
   }
 
   if (step === 4) {
-    const cleanPhone = values.phone.trim().replace(/[\s-]/g, '');
-    if (cleanPhone && !/^(?:\+?91|0)?[6-9]\d{9}$/.test(cleanPhone)) {
-      return { ok: false, error: 'कृपया सही 10 अंकों का मोबाइल नंबर दर्ज करें (या खाली छोड़ दें)।' };
+    if (method === 'google') return { ok: true, error: '' };
+    if (values.password.length < 6) {
+      return { ok: false, error: 'पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।' };
+    }
+    if (!values.confirmPassword) {
+      return { ok: false, error: 'कृपया Confirm Password में पासवर्ड दोबारा लिखें।' };
+    }
+    if (values.password !== values.confirmPassword) {
+      return { ok: false, error: 'दोनों पासवर्ड एक जैसे नहीं हैं। कृपया दोबारा जांचें।' };
     }
     return { ok: true, error: '' };
   }
 
   if (step === 5) {
+    const cleanPhone = values.phone.trim().replace(/[\s-]/g, '');
+    if (cleanPhone && !/^(?:\+?91|0)?[6-9]\d{9}$/.test(cleanPhone)) {
+      return { ok: false, error: 'कृपया सही 10 अंकों का मोबाइल नंबर दर्ज करें (या खाली छोड़ दें)।' };
+    }
+    if (values.bio && values.bio.trim().length > 300) {
+      return { ok: false, error: 'बायो 300 अक्षरों से अधिक नहीं हो सकता।' };
+    }
     if (!values.termsAccepted) {
-      return { ok: false, error: 'आगे बढ़ने के लिए कृपया नियम एवं शर्तें स्वीकार करें।' };
+      return { ok: false, error: 'रजिस्ट्रेशन पूरा करने के लिए कृपया नियम एवं शर्तें स्वीकार करें।' };
     }
     return { ok: true, error: '' };
   }
 
   return { ok: true, error: '' };
 }
-
